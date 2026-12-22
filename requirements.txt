@@ -1,0 +1,6 @@
+# 游绘 · Python 依赖
+#
+# 插件靠 Python 子进程干活（项目/素材/生图），所以宿主机器上要有 Python。
+# Python 版本：>= 3.10（代码用了 `X | None` 与 `list[str]` 语法）
+
+Pillow>=10.0

@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "title": "Youhui - game art workbench",
+    "description": "Recipe-based image generation for 2D game artists. A style code locks the look, a prompt template swaps the subject. Results appear inline in the conversation, and recipe files can be shared as plain YAML.",
+    "detail": "docs/DETAIL.md"
+  },
+  "config": {
+    "title": "Youhui settings",
+    "projectRoot": {
+      "label": "Project root",
+      "description": "Directory containing recipes/ and assets/. Leave empty to use two levels above the plugin."
+    },
+    "pythonPath": {
+      "label": "Python interpreter",
+      "description": "Leave empty to use python from PATH. Set an absolute path if Python fails to start."
+    },
+    "defaultMock": {
+      "label": "Always use MOCK",
+      "description": "Generate local placeholder images only. No network, no cost. For debugging."
+    }
+  }
+}

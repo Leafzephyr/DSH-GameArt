@@ -1,0 +1,83 @@
+# ============================================================
+# 示例配方：风格化单体角色
+# ------------------------------------------------------------
+# 这是「一个配方」的完整样子，内容是中性的，可以直接改成你自己的。
+#
+# 配方 = 一段**永不变的文字** + 几个**可填的空**
+#   锁死的部分 → 风格稳定
+#   可填的槽位 → 换形象
+# ============================================================
+
+id: example-hero
+name: 示例 · 风格化单体角色
+version: 1
+author: 你
+project: 示例项目
+description: |
+  一个角色，一张图。
+  锁死造型语言，只换四个槽：类型 / 头部 / 服装 / 姿态。
+
+# ------------------------------------------------------------
+# 型号与参数
+#   换模型只改这一块，提示词模板不用动
+#   params 会拼进 MJ 命令行；identity 参数（ar / version）总是输出
+# ------------------------------------------------------------
+model:
+  provider: midjourney
+  name: niji-7
+  params:
+    ar: "1:1"
+    version: "niji 7"
+  cli: "--ar {ar} --niji 7"
+
+# ------------------------------------------------------------
+# 提示词模板
+#   {xxx} 是「槽位」——每次填
+#   其余是「锁」——永不变
+# ------------------------------------------------------------
+prompt: |-
+  Stylized {subject}, {proportion} proportions, {head}, {outfit}. {pose}. Bold geometric shapes, broad flat color masses, crisp clean outlines, two-tone cel shading, sparse concentrated detail. Single complete {framing} centered in a square composition, plain neutral gray background
+
+# ------------------------------------------------------------
+# 槽位定义（label 会显示在界面上，hint 是给填的人的提示）
+# ------------------------------------------------------------
+slots:
+  subject:
+    label: 类型
+    hint: 一句话说清这是什么，例如 armoured knight / forest spirit
+  proportion:
+    label: 头身比
+    hint: three / four / five ...（越少越卡通）
+  head:
+    label: 头部
+    hint: 头型 + 五官 + 头饰
+  outfit:
+    label: 服装
+    hint: 主要服饰与配色
+  pose:
+    label: 姿态
+    hint: 站姿、重心、剪影特征
+  framing:
+    label: 构图完整性
+    hint: 例如 full-body character and weapon
+
+# ------------------------------------------------------------
+# 预设：一键跑的时候直接选一个
+#   新增一个角色 = 复制一段，改槽位值
+# ------------------------------------------------------------
+presets:
+  示例角色A:
+    subject: armoured knight
+    proportion: four
+    head: rounded helmet with a narrow visor slit, pale glowing eyes
+    outfit: layered plate armor in graphite and warm brass, torn crimson cape
+    pose: standing with weight on one leg, one hand resting on a sheathed sword
+    framing: full-body character and entire weapon
+
+  示例角色B:
+    subject: forest spirit
+    proportion: three
+    head: oversized antlered head with moss-covered bark texture
+    outfit: woven reed wraps in moss green and pale amber, hanging seed pods
+    pose: slightly crouched, arms spread low, asymmetrical silhouette
+    framing: full-body character with all hanging elements

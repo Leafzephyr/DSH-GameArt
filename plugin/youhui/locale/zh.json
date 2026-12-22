@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "title": "游绘 · 游戏美术工作台",
+    "description": "面向 2D 游戏美术的配方式生成工具。用「风格码」锁住画风、用提示词模板换形象，一键出图并内联在对话里。配方文件可直接分享给别人。",
+    "detail": "docs/DETAIL.md"
+  },
+  "config": {
+    "title": "游绘设置",
+    "projectRoot": {
+      "label": "项目目录",
+      "description": "recipes/ 和 assets/ 所在的目录。留空则用插件所在位置往上两级。"
+    },
+    "pythonPath": {
+      "label": "Python 解释器",
+      "description": "留空用 PATH 里的 python。如果提示「启动 Python 失败」，在这里填绝对路径。"
+    },
+    "defaultMock": {
+      "label": "默认走 MOCK",
+      "description": "开启后每次生成都出本地占位图，不联网、不花钱。调试用。"
+    }
+  }
+}

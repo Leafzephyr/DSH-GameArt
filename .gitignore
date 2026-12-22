@@ -1,0 +1,22 @@
+# 配置里有 API key，不进版本库
+config/
+# 生成的图（体积大、随时可重建）
+assets/generated/
+# 你自己导入的素材与缩略图（含未公开美术）
+assets/library/
+assets/thumbs/*
+!assets/thumbs/.gitkeep
+# 你自己项目的画布数据
+data/projects/*.json
+data/canvas.json
+data/projects/_trash/
+# Python
+__pycache__/
+*.pyc
+# 日志
+*.log
+# 临时/调试文件
+_*.js
+_*.html
+_*.json
+_frames/

@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""
+示例插件 · 单次生成入口
+
+为什么用 Python 子进程而不是在 Node 里重写：
+  配方渲染、MJ 参数翻译、三个生图通道、mock 生图，这些在 src/ 里
+  已经写好、跑通过、对账过。Node 重写一遍等于把验证过的东西再赌一次。
+
+输入：stdin 一个 JSON。两种模式：
+
+  A. 风格码（老路）
+     {"project_root":"...", "recipe":"example-hero", "preset":"示例角色A",
+      "slots":{...}, "params":{...}, "project":"proj-x", "stage":"draft"}
+
+  B. 提示词 + 参考图（新路，不需要 recipe）
+     {"project_root":"...", "prompt":"...", "refs":["imported/xxx"],
+      "model":"gpt-image-2.5-ext", "size":"21:9", "resolution":"2k",
+      "project":"proj-x", "genNode":"n123", "stage":"draft"}
+
+  两条路都能带 refs。refs 是「参考图」，走 image_urls 进 API ——
+  这是「按这张图画」唯一能进接口的口子。
+
+输出：stdout 一个 JSON（单行）
+  {"ok": true, "files": [...], "prompt": "...", "size": "...", "elapsed": 1.2}
+  或 {"ok": false, "error": "..."}
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import sys
+import traceback
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 参考图 → data URI
+#
+# 为什么不用公网 URL：图在本机硬盘上，没有地方托管。API 收 data: base64。
+# 为什么要压：一张 1275x795 的 PNG 有 1~2MB，base64 后约 2.7MB，
+# 塞进请求体既慢又可能被服务端拒。压到长边 1536 / JPEG q88，
+# 通常 200~400KB —— 对「看画风」这件事完全够。
+# 为什么铺白底：参考图多半带透明通道，直接转 JPEG 透明处会变黑，
+# 模型会把黑色当成画面的一部分（真的会）。
+# ══════════════════════════════════════════════════════════════════════
+MAX_REF_SIDE = 1536
+
+
+def _find_ref_file(root: str, ref: str) -> str:
+    """把 assetId（generated/xxx、imported/xxx、thumb/xxx）或路径变成磁盘文件。"""
+    r = str(ref or "").strip().replace("\\", "/").lstrip("/")
+    if not r:
+        return ""
+
+    if os.path.isabs(r) and os.path.isfile(r):
+        return r
+
+    cand = os.path.join(root, r)
+    if os.path.isfile(cand):
+        return cand
+
+    folders = {"generated": "assets/generated", "imported": "assets/library",
+               "thumb": "assets/thumbs", "thumbs": "assets/thumbs",
+               "library": "assets/library"}
+    head, _, stem = r.partition("/")
+    folder = folders.get(head)
+    if folder:
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            p = os.path.join(root, folder, stem + ext)
+            if os.path.isfile(p):
+                return p
+
+    # 只剩文件名：三个目录都找一遍
+    base = os.path.basename(r)
+    for folder in ("assets/generated", "assets/library", "assets/thumbs"):
+        p = os.path.join(root, folder, base)
+        if os.path.isfile(p):
+            return p
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            p2 = os.path.join(root, folder, os.path.splitext(base)[0] + ext)
+            if os.path.isfile(p2):
+                return p2
+    return ""
+
+
+def _to_data_uri(path: str) -> str:
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            im = im.convert("RGBA")
+            w, h = im.size
+            long_side = max(w, h)
+            if long_side > MAX_REF_SIDE:
+                scale = MAX_REF_SIDE / float(long_side)
+                im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))),
+                               Image.LANCZOS)
+            # 铺白底：透明处不能变黑
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.split()[-1])
+            buf = io.BytesIO()
+            bg.save(buf, format="JPEG", quality=88, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        # 没有 PIL 就原样塞（能跑，只是可能偏大）
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        ext = os.path.splitext(path)[1].lower()
+        mt = "image/png" if ext == ".png" else (
+            "image/webp" if ext == ".webp" else "image/jpeg")
+        return f"data:{mt};base64," + base64.b64encode(raw).decode()
+
+
+def _refs_to_uris(root: str, refs: list) -> tuple[list, list]:
+    """返回 (data URIs, 找不到的 ref 列表)。找不到的不能静默丢。"""
+    uris, missing = [], []
+    for ref in refs or []:
+        p = _find_ref_file(root, ref)
+        if not p:
+            missing.append(str(ref))
+            continue
+        try:
+            uris.append(_to_data_uri(p))
+        except Exception:
+            missing.append(str(ref))
+    return uris, missing
+
+
+def _add_to_canvas(root: str, pid: str, files: list, stage: str = "draft",
+                   birth: dict | None = None,
+                   gen_node_id: str = "", size_hint: tuple | None = None) -> list:
+    """
+    把刚生成的图建成画布节点，并写下出生档案。
+
+    为什么不复用 studio.py：那个是独立进程，多一次 spawn 没意义。
+    这里只要「文件路径 → assetId」这一步，复制过来更直接。
+
+    birth: 出生信息（配方/预设/槽位/模型/参数/提示词/时间/参考图）。
+     gen_node_id: 如果来自画布上的生图卡片，结果排在卡片右边并连一条线
+                  —— 让「卡片 → 结果」在画布上看得见，而不是凭空多出几张图。
+    """
+    try:
+        import projects as projlib
+        import store
+
+        proj = projlib.load(pid)
+        if not proj:
+            return []
+
+        # 重新扫盘拿到刚生成的 assetId
+        by_url = {}
+        for a in store.scan():
+            u = (a.get("url") or "").lstrip("/")
+            if u:
+                by_url[u] = a.get("id")
+
+        import time as _t
+        batch = _t.strftime("b%Y%m%d-%H%M%S")
+
+        # 结果摆在卡片右边；y 从卡片顶部往下排
+        card = None
+        if gen_node_id:
+            card = next((n for n in proj.get("nodes") or []
+                         if n.get("id") == gen_node_id), None)
+
+        out = []
+        idx = 0
+        for fp in files:
+            rel = str(fp).replace("\\", "/").lstrip("/")
+            aid = by_url.get(rel)
+            if not aid:
+                continue
+            arc = None
+            try:
+                import archive as arcmod
+                arc = arcmod.normalize(birth)
+                arc["birth"]["batch"] = batch
+            except Exception:
+                arc = None
+
+            w, h = 200.0, 200.0
+            if size_hint and size_hint[1]:
+                asp = size_hint[0] / float(size_hint[1])
+                w = 220.0
+                h = max(60.0, round(w / asp, 1))
+
+            x = y = None
+            if card:
+                gap = 40.0
+                x = round(float(card.get("x") or 0) + float(card.get("w") or 360) + gap, 1)
+                y = round(float(card.get("y") or 0) + idx * (h + 24), 1)
+
+            node = projlib.add_node(pid, aid, x=x, y=y, w=w, h=h,
+                                    stage=stage if stage in projlib.STAGE_IDS else "draft",
+                                    archive=arc)
+            if node:
+                if card:
+                    projlib.add_edge(pid, card["id"], node["id"])
+                out.append({"id": node["id"], "assetId": node["assetId"],
+                            "file": rel, "stage": node["stage"],
+                            "x": node["x"], "y": node["y"],
+                            "w": node["w"], "h": node["h"],
+                            "batch": batch})
+                idx += 1
+        return out
+    except Exception:
+        return []
+
+
+def main() -> int:
+    try:
+        raw = sys.stdin.read()
+        req = json.loads(raw or "{}")
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": f"请求不是合法 JSON: {e}"},
+                         ensure_ascii=False))
+        return 0
+
+    root = req.get("project_root") or ""
+    if not root or not os.path.isdir(root):
+        print(json.dumps({"ok": False, "error": f"项目目录不存在: {root}"},
+                         ensure_ascii=False))
+        return 0
+
+    # 让 src/ 里的模块能被 import
+    src = os.path.join(root, "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+
+    # mock 开关：环境变量传入，config.py 会读。
+    #
+    # 三种语义必须分清（踩过一次坑）：
+    #   请求里没有 mock   → 跟随设置页的 MOCK 开关
+    #   请求里 mock=true  → 强制 mock（自测用）
+    #   请求里 mock=false → 强制真跑（真出图用）
+    # 之前 false 是「删掉环境变量」，结果设置页 MOCK 开着时，
+    # 明确说"这次要真跑"也会被静默改成 mock —— 用户会以为生成了、其实没有。
+    if req.get("mock") is not None:
+        os.environ["YOUHUI_MOCK"] = "1" if req.get("mock") else "0"
+    else:
+        os.environ.pop("YOUHUI_MOCK", None)
+
+    try:
+        import config as cfg
+        import genlib
+        from pathlib import Path
+
+        raw_prompt = str(req.get("prompt") or "").strip()
+        recipe_id = str(req.get("recipe") or "").strip()
+        preset = ""
+        merged_slots: dict = {}
+        slots_base: dict = {}
+        params: dict = {}
+
+        # ---- 模式 A：风格码 ----
+        if recipe_id:
+            from recipe import load_recipe, render_prompt
+
+            path = Path(root) / "recipes" / f"{recipe_id}.yaml"
+            if not path.exists():
+                avail = sorted(p.stem for p in (Path(root) / "recipes").glob("*.yaml"))
+                print(json.dumps({"ok": False,
+                                  "error": f"没有配方 {recipe_id}",
+                                  "available": avail}, ensure_ascii=False))
+                return 0
+
+            recipe = load_recipe(path)
+            presets = sorted(recipe.get("presets") or {})
+            preset = str(req.get("preset") or (presets[0] if presets else ""))
+            if preset not in (recipe.get("presets") or {}):
+                preset = presets[0] if presets else ""
+
+            # 合并：预设默认 ← 请求里的 slots
+            # base 必须在这里存一份 —— 下面会把 merged 写回 recipe["presets"][preset]，
+            # 之后再去读 recipe 里的原值就永远等于 merged，算不出"改了什么"。
+            base_slots = dict(recipe.get("presets", {}).get(preset) or {})
+            slots_base = dict(base_slots)
+            merged_slots = dict(base_slots)
+            for k, v in (req.get("slots") or {}).items():
+                if k in (recipe.get("slots") or {}) and v not in (None, ""):
+                    merged_slots[str(k)] = str(v)
+            if preset:
+                recipe["presets"][preset] = merged_slots
+
+            params = dict(recipe.get("model", {}).get("params") or {})
+            for k, v in (req.get("params") or {}).items():
+                if v not in (None, ""):
+                    params[str(k)] = str(v)
+            recipe.setdefault("model", {})["params"] = params
+
+            raw_prompt = render_prompt(recipe, preset)
+
+        # ---- 模式 B：直接给提示词 ----
+        elif not raw_prompt:
+            print(json.dumps({"ok": False,
+                              "error": "要么给 recipe（风格码），要么给 prompt（提示词）"},
+                             ensure_ascii=False))
+            return 0
+
+        # 请求里直接给的参数（两种模式都能覆盖）
+        for k, v in (req.get("params") or {}).items():
+            if v not in (None, ""):
+                params[str(k)] = str(v)
+
+        data = cfg.load()
+        pid_provider = str(req.get("provider") or "").strip() or data["active"]
+        slot = data["providers"].get(pid_provider, {})
+        model = str(req.get("model") or "").strip() or slot.get("model") or ""
+        if not model:
+            print(json.dumps({"ok": False, "error": "还没选生图模型"},
+                             ensure_ascii=False))
+            return 0
+
+        # 尺寸：给的是比例就用比例（APIMart 直接收 21:9 这种），否则按像素换算
+        size = str(req.get("size") or "").strip()
+        if not size:
+            ar = params.get("ar", "")
+            size = cfg.size_for_ar(pid_provider, ar, slot.get("size", "")) if ar \
+                else slot.get("size")
+
+        # 参考图
+        refs = req.get("refs") or []
+        if isinstance(refs, str):
+            refs = [refs]
+        image_urls, ref_missing = _refs_to_uris(root, refs)
+        if refs and not image_urls:
+            print(json.dumps({
+                "ok": False,
+                "error": "参考图一个都没找到，不敢瞎画",
+                "detail": f"这些 ref 找不到文件：{ref_missing}",
+            }, ensure_ascii=False))
+            return 0
+
+        extra = {}
+        for k in ("resolution", "quality", "watermark", "seed", "version"):
+            if req.get(k) not in (None, ""):
+                extra[k] = str(req[k])
+
+        # 分辨率档位必须大写（1K / 2K / 4K）—— 小写会被服务端判成非法值，
+        # 而报错信息只会说"参数不对"，很难看出是大小写问题。
+        res_tier = str(extra.get("resolution") or "").strip().upper()
+        if res_tier:
+            if res_tier in ("1K", "2K", "4K"):
+                extra["resolution"] = res_tier
+            else:
+                extra.pop("resolution", None)
+
+        # 一次出几张：卡片上可以选，默认 1。gpt-image 系列上限 4。
+        try:
+            n_img = max(1, min(4, int(req.get("n") or 1)))
+        except (TypeError, ValueError):
+            n_img = 1
+
+        res = genlib.generate(pid_provider, model, raw_prompt, size, n_img,
+                              recipe=recipe_id, preset=preset, options=params,
+                              image_urls=image_urls, extra=extra)
+
+        rec = res.get("record") or {}
+        files = res.get("files") or []
+
+        # ---- 自动进画布 ----
+        added = []
+        project_id = (req.get("project") or "").strip()
+        if project_id and files:
+            birth = None
+            try:
+                import archive as arcmod
+                # slots 只记「和预设不同」的那些 —— 这才是这次真正改了什么
+                changed = {k: v for k, v in merged_slots.items()
+                           if str(v) != str(slots_base.get(k, ""))}
+                birth = arcmod.with_birth(
+                    recipe=recipe_id, preset=preset,
+                    slots=changed,
+                    refs=refs,
+                    model=model, params=params,
+                    prompt=raw_prompt, size=size or "",
+                )
+            except Exception:
+                birth = None
+
+            size_hint = None
+            try:
+                from PIL import Image
+                first = os.path.join(root, files[0].replace("/", os.sep))
+                with Image.open(first) as im:
+                    size_hint = im.size
+            except Exception:
+                size_hint = None
+
+            added = _add_to_canvas(root, project_id, files,
+                                   stage=(req.get("stage") or "draft"),
+                                   birth=birth,
+                                   gen_node_id=str(req.get("genNode") or ""),
+                                   size_hint=size_hint)
+
+        print(json.dumps({
+            "ok": True,
+            "files": files,
+            "prompt": raw_prompt,
+            "promptLength": len(raw_prompt),
+            "size": size,
+            "recipe": recipe_id,
+            "preset": preset,
+            "model": model,
+            "provider": pid_provider,
+            "elapsed": rec.get("elapsed_sec"),
+            "mock": bool(rec.get("raw", {}).get("mode") == "mock"),
+            "slots": merged_slots,
+            "params": params,
+            "refs": len(image_urls),
+            "refMissing": ref_missing,
+            "project": project_id or None,
+            "nodes": added,
+        }, ensure_ascii=False))
+        return 0
+
+    except Exception as e:
+        print(json.dumps({
+            "ok": False,
+            "error": f"{type(e).__name__}: {e}",
+            "traceback": traceback.format_exc()[-1200:],
+        }, ensure_ascii=False))
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

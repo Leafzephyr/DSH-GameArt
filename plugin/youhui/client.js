@@ -1,0 +1,3719 @@
+/**
+ * 游绘 · 游戏美术工作台 · 客户端半边
+ *
+ * 挂两个座位：
+ *   1. 右侧栏面板（sidebar.right.pane.tab）—— 主入口：随时打开看风格码和已生成的图
+ *   2. 工具结果视图（tool.call.toolview）—— 生成完直接内联在对话里
+ *
+ * 只依赖宿主的 react 和主题变量，不引入 CDN。
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-youhui',
+  factory: (require) => {
+    const React = require('react')
+    // 用 portal 把全屏画布挂到 document.body —— 不依赖 shell.overlay 的容器样式。
+    // 实测：overlay 容器在 AppFrame 的 grid 里，position:fixed 会被那个上下文限制，
+    // 结果画布只占右侧一栏，不像"全屏"。
+    let createPortal = null
+    try {
+      const ReactDOM = require('react-dom')
+      createPortal = ReactDOM.createPortal || (ReactDOM.default && ReactDOM.default.createPortal)
+    } catch { /* 没有就算了，退回普通渲染 */ }
+    const h = React.createElement
+    const { useState, useEffect, useCallback, useMemo, useRef } = React
+
+    const TAB_ID = '@local/dsh-youhui'
+    const TAB_KIND = 'youhui-canvas'
+    const RPC = '/youhui'
+
+    /* 当前打开的游绘项目 id。
+       右键菜单在 apply 层注册，拿不到 Studio 内部 state，用这个做桥。
+       Studio 每次切项目时同步一次。 */
+    let CURRENT_PID = ''
+
+    const CSS = `
+.yh-wrap{font:13px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--dsw-alias-label-primary,#e8e9ec);display:flex;flex-direction:column;
+  height:100%;min-height:0}
+.yh-bar{display:flex;align-items:center;gap:6px;padding:8px 10px;flex-wrap:wrap;
+  border-bottom:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.09));flex:0 0 auto}
+.yh-tab{font:inherit;font-size:11.5px;cursor:pointer;padding:4px 10px;border-radius:14px;
+  border:1px solid transparent;background:transparent;
+  color:var(--dsw-alias-label-secondary,#8b8f96)}
+.yh-tab:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.07))}
+.yh-tab.on{background:var(--dsw-alias-bg-module-platform,rgba(255,255,255,.09));
+  color:var(--dsw-alias-label-primary,#e8e9ec);border-color:var(--dsw-alias-border-l1,rgba(255,255,255,.12))}
+.yh-body{flex:1;overflow:auto;padding:10px;min-height:0;position:relative}
+.yh-body.nopad{padding:0;overflow:hidden}
+.yh-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:7px}
+.yh-cell{position:relative;border-radius:7px;overflow:hidden;cursor:zoom-in;aspect-ratio:1;
+  border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.1));background:#0d0e10}
+.yh-cell img{width:100%;height:100%;object-fit:cover;display:block}
+.yh-cell .m{position:absolute;left:3px;top:3px;font-size:8.5px;padding:1px 4px;border-radius:8px;
+  background:rgba(242,84,91,.88);color:#fff;letter-spacing:.02em}
+.yh-cell .n{position:absolute;left:0;right:0;bottom:0;padding:2px 5px;font-size:9.5px;
+  background:linear-gradient(transparent,rgba(0,0,0,.86));color:#d6d9de;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.yh-rec{padding:7px 9px;border-radius:7px;margin-bottom:5px;cursor:default;
+  border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.08));
+  background:var(--dsw-alias-bg-module-platform,rgba(255,255,255,.03))}
+.yh-rec .t{font-size:12px;font-weight:600}
+.yh-rec .d{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#7d848e);margin-top:2px;
+  line-height:1.5}
+.yh-rec .p{font-size:10px;color:var(--dsw-alias-label-secondary,#8b8f96);margin-top:4px;
+  display:flex;gap:4px;flex-wrap:wrap}
+.yh-rec .p span{background:rgba(255,255,255,.06);padding:1px 6px;border-radius:9px}
+.yh-empty{padding:30px 16px;text-align:center;font-size:11.5px;
+  color:var(--dsw-alias-label-tertiary,#7d848e);line-height:1.9}
+.yh-err{margin:8px;padding:9px 11px;border-radius:7px;font-size:11.5px;line-height:1.65;
+  background:rgba(242,84,91,.1);border:1px solid rgba(242,84,91,.3);color:#ff9ca1;
+  word-break:break-word}
+.yh-zoom{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.92);
+  display:grid;place-items:center;cursor:zoom-out}
+.yh-zoom img{max-width:92vw;max-height:92vh;border-radius:8px}
+.yh-sect{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#7d848e);
+  letter-spacing:.06em;margin:2px 2px 8px}
+.yh-inline{border-radius:8px;padding:2px}
+
+/* 新建项目按钮 */
+.yh-new{width:100%;box-sizing:border-box;font:inherit;font-size:12.5px;cursor:pointer;
+  padding:10px;border-radius:9px;margin-bottom:10px;
+  border:1px dashed rgba(109,176,255,.45);background:rgba(77,159,255,.08);
+  color:#9cc8ff;transition:.12s}
+.yh-new:hover:not(:disabled){background:rgba(77,159,255,.16);border-color:#6fb0ff}
+.yh-new:disabled{opacity:.5;cursor:default}
+
+/* 项目卡片 */
+.yh-proj{border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.09));
+  border-radius:9px;overflow:hidden;margin-bottom:9px;
+  background:var(--dsw-alias-bg-module-platform,rgba(255,255,255,.025))}
+.yh-proj .cov{display:flex;height:68px;gap:2px;background:#0d0e10;overflow:hidden}
+.yh-proj .cov img{flex:1;min-width:0;height:100%;object-fit:cover;display:block}
+.yh-proj .cov .nocov{flex:1;display:grid;place-items:center;font-size:11px;color:#4a5058}
+.yh-proj .meta{padding:8px 10px 6px}
+.yh-proj .nm{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.yh-proj .sub{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#7d848e);margin-top:2px}
+.yh-proj .acts{display:flex;gap:6px;padding:0 10px 9px}
+.yh-btn{font:inherit;font-size:11px;cursor:pointer;padding:3px 10px;border-radius:6px;
+  border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.14));
+  background:transparent;color:var(--dsw-alias-label-secondary,#8b8f96)}
+.yh-btn:hover{background:rgba(255,255,255,.08);color:var(--dsw-alias-label-primary,#e8e9ec)}
+.yh-btn.primary{background:#4d9fff;border-color:#4d9fff;color:#fff;font-weight:500}
+.yh-btn.primary:hover{background:#5aa8ff}
+
+/* 设置 */
+.yh-set-row{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:8px;
+  border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.09));margin-bottom:9px}
+.yh-set-row .t{font-size:12px;font-weight:600}
+.yh-set-row .d{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#7d848e);margin-top:2px}
+.yh-prov{border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.09));
+  border-radius:9px;padding:9px 11px;margin-bottom:9px}
+.yh-prov.on{border-color:rgba(77,159,255,.45);background:rgba(77,159,255,.05)}
+.yh-prov .hd{display:flex;align-items:center;gap:7px;margin-bottom:7px}
+.yh-prov .dot{width:7px;height:7px;border-radius:50%;background:#4a5058;flex:0 0 auto}
+.yh-prov .dot.ok{background:#3ddc97}
+.yh-prov .nm{font-size:11.5px;font-weight:600}
+.yh-prov .badge{font-size:9.5px;padding:1px 6px;border-radius:9px;
+  background:rgba(77,159,255,.2);color:#9cc8ff}
+.yh-prov .ln{display:flex;align-items:center;gap:7px;padding:3px 0;
+  border-bottom:1px solid rgba(255,255,255,.05)}
+.yh-prov .ln label{font-size:10.5px;color:#7d848e;width:30px;flex:0 0 auto}
+.yh-prov .ln input{flex:1;min-width:0;font:inherit;font-size:11px;padding:3px 7px;
+  border-radius:5px;border:1px solid rgba(255,255,255,.1);
+  background:rgba(0,0,0,.25);color:var(--dsw-alias-label-primary,#e8e9ec)}
+.yh-prov .ln input:focus{outline:none;border-color:#4d9fff}
+.yh-sect{font-size:10.5px;color:#7d848e;letter-spacing:.06em;
+  margin:14px 2px 8px}
+`
+
+    let cssDone = false
+    function ensureCss() {
+      if (cssDone) return
+      cssDone = true
+      if (document.getElementById('yh-style')) return
+      const el = document.createElement('style')
+      el.id = 'yh-style'
+      el.textContent = CSS
+      document.head.appendChild(el)
+    }
+
+    const esc = (s) => String(s ?? '')
+
+    /* rpc.call 返回 {ok, value} —— 业务数据在 value 里 */
+    async function call(rpc, endpoint, payload) {
+      const r = await rpc.call(RPC, endpoint, payload)
+      if (!r || r.ok !== true) {
+        throw new Error(r?.error?.message || r?.error || '调用失败')
+      }
+      return r.value
+    }
+
+    /* ---------- 数据 ---------- */
+    function useYouhui(rpc) {
+      const [recipes, setRecipes] = useState(null)
+      const [files, setFiles] = useState(null)
+      const [err, setErr] = useState('')
+
+      const load = useCallback(async () => {
+        if (!rpc) return
+        setErr('')
+        try {
+          const [r, g] = await Promise.all([
+            call(rpc, 'recipes', {}),
+            call(rpc, 'generated', {}),
+          ])
+          setRecipes(r?.recipes || [])
+          setFiles(g?.files || [])
+        } catch (e) {
+          setErr(String(e?.message || e))
+        }
+      }, [rpc])
+
+      useEffect(() => { load() }, [load])
+      return { recipes, files, err, reload: load }
+    }
+
+    /* 图片走 RPC 读字节，避免猜静态路由 */
+    function useThumbs(rpc, files) {
+      const [srcs, setSrcs] = useState({})
+      useEffect(() => {
+        if (!rpc || !files || !files.length) return
+        let alive = true
+        ;(async () => {
+          const next = {}
+          for (const f of files.slice(0, 80)) {
+            try {
+              const v = await call(rpc, 'image', { path: f.path })
+              if (!alive) return
+              if (v?.dataBase64) {
+                next[f.path] = `data:${v.mediaType || 'image/png'};base64,${v.dataBase64}`
+              }
+            } catch { /* 单张失败不影响其他 */ }
+          }
+          if (alive) setSrcs(next)
+        })()
+        return () => { alive = false }
+      }, [rpc, files && files.map(f => f.path).join('|')])
+      return srcs
+    }
+
+    /* ══ 无限画布（从 canvas.js 内联）══ */
+    /* 档案里的判定状态 —— 跟 src/archive.py 的 JUDGE_STATES 一致。
+       颜色语义：绿=可用、蓝=在看、灰=候选、红=弃 */
+    const JUDGE = [
+      { id: '候选', color: '#8b8f96' },
+      { id: '试稿', color: '#4d9fff' },
+      { id: '采用', color: '#3ddc97' },
+      { id: '弃',   color: '#f2545b' },
+    ]
+    const JUDGE_BY = Object.fromEntries(JUDGE.map(j => [j.id, j]))
+
+    /* ---------- 档案面板 ----------
+       一张图的身份证：出生 / 判定 / 关系 / 去处。
+       只读为主 —— 判定可以在这里改，别的段先只看（改的地方多了容易出错）。 */
+    function ArchivePanel({ node, loading, err, onClose, onJudge }) {
+      const arc = (node && node.archive) || {}
+      const b = arc.birth || {}
+      const j = arc.judge || {}
+      const r = arc.rel || {}
+      const d = arc.dest || {}
+
+      const row = (label, value, mono) => h('div', {
+        style: { display: 'flex', gap: 10, padding: '4px 0', alignItems: 'flex-start' },
+      },
+        h('span', {
+          style: { fontSize: 10.5, color: T.fg3, width: 54, flex: '0 0 auto',
+                   paddingTop: 1 },
+        }, label),
+        h('span', {
+          style: { flex: 1, minWidth: 0, fontSize: 11.5, color: T.fg,
+                   wordBreak: 'break-word',
+                   fontFamily: mono ? 'ui-monospace,monospace' : 'inherit' },
+        }, value))
+
+      const sect = (title, children) => h('div', { style: { marginBottom: 14 } },
+        h('div', {
+          style: { fontSize: 10.5, color: T.fg3, letterSpacing: '.06em',
+                   marginBottom: 6, paddingBottom: 4,
+                   borderBottom: '1px solid ' + T.line },
+        }, title),
+        children)
+
+      const hasBirth = b.recipe || b.preset || b.model || (b.prompt && b.prompt.length)
+
+      return h('div', {
+        className: 'yc-archive',
+        onMouseDown: (e) => e.stopPropagation(),
+      },
+        h('div', { className: 'hd' },
+          h('b', null, '档案'),
+          h('span', { style: { fontSize: 10.5, color: T.fg3 } },
+            node ? String(node.assetId || node.id).split('/').pop() : ''),
+          h('span', { style: { flex: 1 } }),
+          h('button', { className: 'yc-btn', onClick: onClose }, '关闭')),
+
+        h('div', { className: 'bd' },
+          loading ? h('div', { style: { padding: 20, textAlign: 'center', fontSize: 11.5, color: T.fg3 } }, '读取中…') : null,
+          err ? h('div', { style: { color: '#ff9ca1', fontSize: 11.5, marginBottom: 10 } }, err) : null,
+
+          !loading && !hasBirth ? h('div', {
+            style: { fontSize: 11, color: T.fg3, lineHeight: 1.9, marginBottom: 12 },
+          }, '这张图没有出生记录 —— 它是老数据，或者从素材库手动加进来的。',
+             h('br'), '下一次生成会自动记。') : null,
+
+          hasBirth ? sect('出生', h('div', null,
+            row('配方', b.recipe || '—'),
+            row('预设', b.preset || '—'),
+            row('模型', b.model || '—'),
+            row('尺寸', b.size || '—'),
+            Object.keys(b.slots || {}).length
+              ? row('改过槽位', Object.entries(b.slots).map(([k, v]) => `${k} = ${v}`).join('\n'), true)
+              : row('改过槽位', '（全部沿用预设）'),
+            (b.refs || []).length ? row('参考图', b.refs.join('\n'), true) : null,
+            b.batch ? row('批次', b.batch, true) : null,
+            b.at ? row('生成于', b.at) : null,
+            (b.prompt && b.prompt.length) ? h('details', { style: { marginTop: 6 } },
+              h('summary', {
+                style: { fontSize: 10.5, color: T.fg2, cursor: 'pointer' },
+              }, `提示词全文（${b.prompt.length} 字符）`),
+              h('div', {
+                style: { fontSize: 10.5, lineHeight: 1.8, color: T.fg2, marginTop: 6,
+                         whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                         fontFamily: 'ui-monospace,monospace',
+                         background: 'rgba(0,0,0,.25)', padding: 8, borderRadius: 6 },
+              }, b.prompt)) : null)) : null,
+
+          sect('判定', h('div', null,
+            h('div', { style: { display: 'flex', gap: 5, marginBottom: 8, flexWrap: 'wrap' } },
+              JUDGE.map(x => h('button', {
+                key: x.id,
+                className: 'yc-btn' + (j.state === x.id ? ' primary' : ''),
+                style: j.state === x.id
+                  ? { background: x.color + ' !important', borderColor: x.color + ' !important' }
+                  : { borderColor: x.color + '66', color: x.color },
+                onClick: () => onJudge(x.id),
+              }, x.id))),
+            j.by ? row('谁判的', j.by) : null,
+            j.why ? row('理由', j.why) : null,
+            j.at ? row('判定于', j.at) : null)),
+
+          sect('关系', h('div', null,
+            row('父', r.parent || '（无）'),
+            row('子', (r.children || []).length ? r.children.join('\n') : '（无）'))),
+
+          sect('去处', h('div', null,
+            row('目标', d.target || '（未定）'),
+            row('路径', d.path || '（未定）'),
+            d.note ? row('备注', d.note) : null)))
+      )
+    }
+
+
+    const makeCanvas = function (React, rpc, call) {
+    const h = React.createElement
+    const { useState, useEffect, useRef, useCallback } = React
+
+    const STAGES = [
+      { id: 'draft', name: '草图区', color: '#f5a524' },
+      { id: 'refine', name: '待优化', color: '#4d9fff' },
+      { id: 'done', name: '完成区', color: '#3ddc97' },
+    ]
+    const STAGE_BY = Object.fromEntries(STAGES.map(s => [s.id, s]))
+
+    const CSS = `
+.yc-root{position:fixed;inset:0;z-index:90;background:#0a0b0d;overflow:hidden;
+  font:13px/1.6 -apple-system,"Segoe UI","PingFang SC",sans-serif;
+  color:var(--dsw-alias-label-primary,#e8e9ec)}
+.yc-root.drag{cursor:grabbing}
+/* 内嵌模式：不占全屏，填满父容器 */
+.yc-root.emb{position:absolute;inset:0;z-index:auto;background:transparent;border-radius:8px}
+.yc-root.emb .yc-foot{bottom:10px;padding:6px 9px;gap:5px;
+  background:rgba(20,22,26,.92);border-radius:9px}
+.yc-root.emb .yc-tip{display:none}
+.yc-root.emb .yc-btn{padding:3px 8px !important;font-size:11px !important}
+.yc-root.emb .yc-chip{font-size:10px;padding:2px 7px}
+.yc-root.emb .yc-zoom{font-size:10.5px;min-width:36px}
+.yc-canvas{position:absolute;inset:0;cursor:grab;
+  background-image:radial-gradient(circle at 1px 1px,rgba(255,255,255,.06) 1px,transparent 0);
+  background-size:24px 24px}
+.yc-stage{position:absolute;left:0;top:0;transform-origin:0 0}
+/* overflow 必须 visible：分组点/判定点/名字都放在卡片外，
+   设成 hidden 会把它们裁掉。图片自己裁（.yc-node img 有 border-radius 继承）。 */
+.yc-node{position:absolute;border-radius:8px;overflow:visible;cursor:move;
+  border:1.5px solid rgba(255,255,255,.1);background:transparent;
+  user-select:none}
+/* 分组 = 边框颜色（border-color 由 JS 按 stage 内联给）。
+   零额外元素：边框本来就有，只是换了颜色。
+   选中态加一圈外环，跟分组色并存 —— 不能只改 border-color，
+   否则选中时分组色就看不见了。 */
+.yc-node.sel{box-shadow:0 0 0 2px rgba(77,159,255,.85)}
+.yc-node img{width:100%;height:100%;object-fit:contain;display:block;
+  background:transparent;border-radius:7px;
+  /* 默认拖动 = 移动图片。只有按住 Alt 拖动才会变成"把图发给对话框" ——
+    日常调整布局是高频操作，不能被"拖出去"误伤。 */
+  pointer-events:auto;-webkit-user-drag:none;cursor:move}
+/* 按住 Alt：所有图亮起蓝框 = 现在拖动是"复制一份"（Photoshop 的习惯）。
+   没有这个反馈，修饰键就等于没做。 */
+.yc-root.altmode .yc-node img{cursor:copy;outline:2px solid #4d9fff;
+  outline-offset:-2px}
+.yc-root.altmode .yc-node:hover img{outline-color:#7bc0ff}
+
+/* 发到对话框：图左下角一个小按钮，点一下就进对话框附件栏。
+   为什么用点击而不是拖拽：拖拽和"移动图片"抢同一个手势，误触代价高。 */
+.yc-node .yc-send{position:absolute;left:-9px;bottom:-9px;width:19px;height:19px;
+  border-radius:50%;z-index:6;display:grid;place-items:center;
+  font-size:10px;line-height:1;color:#8b9196;cursor:pointer;user-select:none;
+  background:#15181c;border:2px solid #4a505a;opacity:0;transition:.12s}
+.yc-node:hover .yc-send{opacity:1}
+.yc-node .yc-send:hover{border-color:#4d9fff;color:#4d9fff;background:#1d2530}
+.yc-node .yc-send.busy{opacity:1;color:#f5a524;border-color:#f5a524}
+
+/* 操作反馈（右下角浮一条，2.5 秒自动消失） */
+.yc-toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:40;
+  font-size:12px;padding:7px 16px;border-radius:16px;
+  background:rgba(24,27,32,.97);border:1px solid rgba(255,255,255,.14);
+  color:#dfe3e8;box-shadow:0 8px 26px rgba(0,0,0,.55);pointer-events:none;
+  white-space:nowrap}
+.yc-toast.bad{color:#ff9ca1;border-color:rgba(242,84,91,.5)}
+
+/* 判定：右上角外一个 7px 小点。分组靠边框色，这里只表示判定。 */
+.yc-node .yc-judge{position:absolute;right:-5px;top:-5px;width:7px;height:7px;
+  border-radius:50%;z-index:4;border:1.5px solid #0a0b0d}
+
+/* 改大小手柄：不要蓝色方块了。改成右下角一个看不见的抓取区 ——
+   功能还在（拖右下角能改大小），但视觉上不出现任何色块。 */
+.yc-node .yc-resize{position:absolute;right:0;bottom:0;width:16px;height:16px;
+  cursor:nwse-resize;background:transparent;border:none;z-index:2}
+/* .yc-node .nm 已删 —— 它是盖在图底部的那条深色渐变。
+   素材选择弹窗里的 .yc-pick .it .nm 是另一个规则，不受影响。 */
+
+/* 卡片名：左上角、卡片外。没名字时显示一个很淡的「+ 命名」，点一下就能编辑。
+   放在卡片外是因为：图片区域一点都不能挡。 */
+/* 页签没了，名字只让出右上角判定点（约 14px）的位置 */
+.yc-node .yc-name{position:absolute;left:-2px;top:-19px;max-width:calc(100% - 14px);
+  font-size:10.5px;line-height:16px;padding:0 5px;border-radius:4px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  cursor:text;z-index:4;user-select:none;
+  color:#c9ced6;background:rgba(30,33,38,.92);border:1px solid rgba(255,255,255,.1)}
+.yc-node .yc-name:hover{background:rgba(48,52,60,.95);border-color:rgba(255,255,255,.2)}
+.yc-node .yc-name.empty{color:#5c626b;background:transparent;border-color:transparent;
+  opacity:0}
+/* 空名字：鼠标移到节点上才露出来，平时不干扰 */
+.yc-node:hover .yc-name.empty{opacity:.75}
+.yc-node .yc-name input{font:inherit;color:#e8e9ec;background:transparent;border:none;
+  outline:none;width:100px;padding:0}
+.yc-node .mock{position:absolute;left:4px;top:5px;font-size:9px;padding:1px 5px;
+  border-radius:8px;background:rgba(242,84,91,.88);color:#fff}
+
+/* ── 连线端口 ──
+   图片右侧一个"出"，生图卡片左侧一个"进"。
+   平时很淡，鼠标移到节点上才亮 —— 不然每张图边上挂个圆点，画面全是点。 */
+.yc-port{position:absolute;top:50%;width:12px;height:12px;margin-top:-6px;
+  border-radius:50%;z-index:6;cursor:crosshair;
+  background:#15181c;border:2px solid #4a505a;
+  opacity:0;transition:opacity .12s, border-color .12s}
+.yc-node:hover .yc-port{opacity:1}
+.yc-port.out{right:-7px}
+.yc-port.in{left:-7px}
+.yc-port:hover{border-color:#4d9fff;background:#4d9fff;opacity:1}
+.yc-port.on{border-color:#4d9fff;background:#4d9fff;opacity:1}
+
+.yc-node .yc-name{cursor:grab}
+.yc-node.sel .yc-name{cursor:move}
+
+/* ── 生图卡片 ──
+   它不是图，是一张"配方表"：提示词 + 模型 + 连进来的参考图 + 生成按钮。
+   故意不做成漂亮的图标卡片 —— 提示词要能直接读、直接改。 */
+.yc-node.gen{background:#14161a;border-radius:9px;overflow:visible}
+.yc-gen{position:absolute;inset:0;display:flex;flex-direction:column;
+  border-radius:8px;overflow:hidden;background:#14161a}
+.yc-gen .hd{display:flex;align-items:center;gap:6px;padding:6px 9px;
+  border-bottom:1px solid rgba(255,255,255,.08);font-size:11px;color:#8b9199;
+  background:rgba(255,255,255,.03)}
+.yc-gen .hd b{color:#e8e9ec;font-size:11.5px;font-weight:600}
+.yc-gen .hd .sp{flex:1}
+.yc-gen textarea{flex:1;min-height:0;resize:none;border:none;outline:none;
+  background:transparent;color:#dfe3e8;font:11.5px/1.55 inherit;padding:8px 9px;
+  cursor:text}
+.yc-gen .ft{display:flex;align-items:center;gap:6px;padding:6px 8px;
+  border-top:1px solid rgba(255,255,255,.08);font-size:10.5px;color:#7b828b}
+.yc-gen .ft .sp{flex:1}
+.yc-gen .ft button{font:inherit;font-size:11px !important;padding:3px 10px !important;
+  border-radius:6px !important;cursor:pointer;
+  border:1px solid rgba(77,159,255,.5) !important;
+  background:rgba(77,159,255,.18) !important;color:#9ccbff !important}
+.yc-gen .ft button:hover{background:rgba(77,159,255,.3) !important}
+.yc-gen .ft button:disabled{opacity:.5;cursor:default}
+.yc-gen .ft select{font:inherit;font-size:10.5px;padding:1px 4px;border-radius:5px;
+  border:1px solid rgba(255,255,255,.16);background:#1b1e23;color:#cfd4da;
+  cursor:pointer;outline:none;max-width:74px}
+.yc-gen .ft select:hover{border-color:rgba(255,255,255,.3)}
+.yc-gen .st{padding:4px 9px;font-size:10.5px;color:#f5a524;
+  border-top:1px solid rgba(255,255,255,.06);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.yc-gen .st.err{color:#ff9ca1}
+
+/* 连线本身 */
+.yc-links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+.yc-links path{pointer-events:stroke;cursor:pointer}
+
+.yc-root .yc-chip{font-size:11px;padding:3px 9px;border-radius:20px;cursor:pointer;
+  background:rgba(255,255,255,.05);color:#8b8f96;border:1px solid transparent;
+  user-select:none;transition:.12s}
+.yc-root .yc-chip:hover{background:rgba(255,255,255,.1);color:#e8e9ec}
+.yc-root .yc-chip.off{opacity:.35}
+/* 用 !important 兜底：DSH 里别的插件会用「容器 button{...}」重置按钮，
+   特异性 (0,1,1) 压过 .yc-btn (0,1,0)，画布按钮会变默认样子。 */
+.yc-root .yc-btn{font:inherit !important;font-size:12px !important;cursor:pointer;
+  padding:5px 12px !important;border-radius:7px !important;
+  border:1px solid rgba(255,255,255,.16) !important;
+  background:rgba(255,255,255,.07) !important;color:#e8e9ec !important;
+  line-height:1.5 !important}
+.yc-root .yc-btn:hover{background:rgba(255,255,255,.13) !important}
+.yc-root .yc-btn.primary{background:#4d9fff !important;border-color:#4d9fff !important;color:#fff !important}
+.yc-root .yc-btn.close{background:rgba(242,84,91,.14) !important;
+  border-color:rgba(242,84,91,.4) !important;color:#ff9ca1 !important}
+.yc-root .yc-btn.close:hover{background:rgba(242,84,91,.26) !important}
+.yc-spacer{flex:1}
+.yc-foot{position:absolute;left:50%;transform:translateX(-50%);bottom:16px;z-index:5;
+  display:flex;gap:7px;align-items:center;padding:9px 13px;border-radius:12px;
+  background:rgba(20,22,26,.97);border:1px solid rgba(255,255,255,.12);
+  box-shadow:0 10px 34px rgba(0,0,0,.6);max-width:calc(100vw - 32px);
+  flex-wrap:wrap;justify-content:center}
+.yc-grp{display:flex;gap:5px;align-items:center;padding-right:7px;
+  border-right:1px solid rgba(255,255,255,.12)}
+.yc-sep{width:1px;height:18px;background:rgba(255,255,255,.12)}
+.yc-tip{position:absolute;left:50%;transform:translateX(-50%);bottom:74px;z-index:5;
+  font-size:11.5px;color:#6b727b;text-align:center;pointer-events:none;line-height:1.8}
+.yc-zoom{font-size:11.5px;color:#8b8f96;min-width:44px;text-align:center}
+.yc-menu{position:fixed;z-index:20;background:rgba(26,28,33,.98);border-radius:9px;
+  border:1px solid rgba(255,255,255,.12);padding:5px;min-width:160px;
+  box-shadow:0 12px 32px rgba(0,0,0,.6)}
+.yc-menu .it{display:flex;align-items:center;gap:8px;padding:7px 11px;border-radius:6px;
+  font-size:12.5px;cursor:pointer;white-space:nowrap}
+.yc-menu .it:hover{background:rgba(255,255,255,.08)}
+.yc-menu .it .d{width:7px;height:7px;border-radius:50%}
+.yc-menu .sep{height:1px;background:rgba(255,255,255,.1);margin:4px 6px}
+.yc-menu .it.danger:hover{background:rgba(242,84,91,.2);color:#ff9ca1}
+.yc-hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  text-align:center;color:#4a5058;font-size:12.5px;line-height:2.1;pointer-events:none}
+.yc-zoomimg{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.93);
+  display:grid;place-items:center;cursor:zoom-out;overflow:hidden}
+.yc-zoomimg img{max-width:92vw;max-height:88vh;border-radius:8px;
+  transition:transform .06s linear;cursor:zoom-in;will-change:transform}
+.yc-zoomimg .hint{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);
+  font-size:11.5px;color:#9aa0a8;background:rgba(20,22,26,.9);
+  padding:5px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.1);
+  pointer-events:none;white-space:nowrap}
+.yc-load{padding:40px;text-align:center;color:#6b727b;font-size:12.5px}
+.yc-archive{position:fixed;right:16px;top:56px;bottom:76px;width:min(340px,38vw);
+  z-index:36;display:flex;flex-direction:column;
+  background:rgba(20,22,26,.98);border:1px solid rgba(255,255,255,.13);
+  border-radius:11px;box-shadow:0 16px 48px rgba(0,0,0,.72);overflow:hidden}
+.yc-archive .hd{display:flex;align-items:center;gap:8px;padding:10px 12px;
+  border-bottom:1px solid rgba(255,255,255,.09);flex:0 0 auto}
+.yc-archive .hd b{font-size:12.5px}
+.yc-archive .bd{flex:1;overflow:auto;padding:12px;min-height:0}
+.yc-pick{position:fixed;inset:0;z-index:35;background:rgba(0,0,0,.72);
+  display:grid;place-items:center;padding:24px}
+.yc-pick .box{width:min(760px,92vw);max-height:82vh;display:flex;flex-direction:column;
+  background:#14161a;border:1px solid rgba(255,255,255,.12);border-radius:12px;
+  overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.7)}
+.yc-pick .hd{display:flex;align-items:center;gap:9px;padding:12px 14px;
+  border-bottom:1px solid rgba(255,255,255,.08)}
+.yc-pick .hd b{font-size:13px}
+.yc-pick .bd{flex:1;overflow:auto;padding:12px;
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.yc-pick .it{position:relative;border-radius:7px;overflow:hidden;cursor:pointer;
+  aspect-ratio:1;border:1px solid rgba(255,255,255,.1);background:#0d0e10}
+.yc-pick .it:hover{border-color:#4d9fff}
+.yc-pick .it img{width:100%;height:100%;object-fit:cover;display:block}
+.yc-pick .it .nm{position:absolute;left:0;right:0;bottom:0;padding:2px 5px;font-size:9.5px;
+  background:linear-gradient(transparent,rgba(0,0,0,.86));color:#d6d9de;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+`
+
+    let cssDone = false
+    function ensureCss() {
+      if (cssDone) return
+      cssDone = true
+      const el = document.createElement('style')
+      el.id = 'yc-style'
+      el.textContent = CSS
+      document.head.appendChild(el)
+    }
+
+    const NODE_W = 180
+
+    function Canvas(props) {
+      const onClose = (props && props.onClose) || null
+      // 画布属于一个项目：pid 决定看哪些节点
+      const pid = props.pid || ''
+      const externalReloadKey = props.reloadKey || 0
+      const [reloadKeyLocal, setReloadKeyLocal] = useState(0)
+      // 外部按钮 + 内部自动刷新，任一变化都重拉
+      const reloadKey = externalReloadKey + reloadKeyLocal
+      const onBack = props.onBack || null
+      // mode='full' 全屏浮层 / 'panel' 嵌在侧栏里
+      const mode = (props && props.mode) || 'full'
+      const emb = mode === 'panel'
+      ensureCss()
+
+      const [view, setView] = useState({ x: 60, y: 90, z: 1 })
+      const [nodes, setNodes] = useState(null)      // 画布节点
+      const [srcs, setSrcs] = useState({})          // path -> dataURL
+      const [sel, setSel] = useState([])   // 选中的 nodeId 数组
+      const [menu, setMenu] = useState(null)
+      const [err, setErr] = useState('')
+      const [hidden, setHidden] = useState([])
+      const [dirty, setDirty] = useState(false)
+      /* 双击看大图：{ src, z }。z 由滚轮控制 ——
+         细节图（五官、材质）不放大根本看不清，这是看图的基本需求。 */
+      const [zoom, setZoom] = useState(null)
+
+      /* 看大图：先拿缩略图立刻显示，再后台换原图。
+         这样点下去是"瞬间有反应"，而不是等 2MB 的原图传完才出现。 */
+      const openZoom = useCallback((n) => {
+        if (!n || !n.path) return
+        const thumb = srcs[n.path]
+        setZoom({ src: thumb || null, z: 1, path: n.path, full: false })
+        ;(async () => {
+          try {
+            const v = await call(rpc, 'image', { path: n.path })
+            if (!v?.dataBase64) return
+            const full = `data:${v.mediaType || 'image/png'};base64,${v.dataBase64}`
+            setZoom((cur) => (cur && cur.path === n.path)
+              ? { ...cur, src: full, full: true } : cur)
+          } catch { /* 原图拉不到就继续看缩略图 */ }
+        })()
+      }, [srcs, rpc])
+
+      /* 是否按住 Alt。按住时所有图片亮蓝框，表示"现在拖出去=发文件"。
+         没有视觉反馈，修饰键就等于没做。 */
+      const [altDown, setAltDown] = useState(false)
+      /* 操作反馈：一条自动消失的短提示。 */
+      const [toast, setToast] = useState(null)   // { text, bad }
+      const toastTimer = useRef(null)
+      const say = useCallback((text, bad) => {
+        setToast({ text, bad: !!bad })
+        clearTimeout(toastTimer.current)
+        toastTimer.current = setTimeout(() => setToast(null), 2600)
+      }, [])
+      useEffect(() => {
+        const dn = (e) => { if (e.key === 'Alt' || e.altKey) setAltDown(true) }
+        const up = (e) => { if (e.key === 'Alt' || !e.altKey) setAltDown(false) }
+        const blur = () => setAltDown(false)   // Alt+Tab 切走再回来，别卡在亮着
+        window.addEventListener('keydown', dn)
+        window.addEventListener('keyup', up)
+        window.addEventListener('blur', blur)
+        return () => {
+          window.removeEventListener('keydown', dn)
+          window.removeEventListener('keyup', up)
+          window.removeEventListener('blur', blur)
+        }
+      }, [])
+      const [projectName, setProjectName] = useState('')
+      const [pickerOpen, setPickerOpen] = useState(false)
+      const [pickerAssets, setPickerAssets] = useState(null)
+
+      /* 连线 + 生图卡片 */
+      const [edges, setEdges] = useState([])
+      const [linkTo, setLinkTo] = useState(null)   // 拉线时的线尾（世界坐标）
+      const [genBusy, setGenBusy] = useState({})   // nodeId -> 状态文字
+      const linkRef = useRef(null)                 // 正在从哪个节点拉线
+      const genTimers = useRef({})                 // nodeId -> 保存防抖 timer
+
+      const drag = useRef(null)
+      const pan = useRef(null)
+      const fitRef = useRef(null)
+      const viewRef = useRef(view)
+      viewRef.current = view
+
+      /* ---- 载入：这个项目的节点 ---- */
+      /* 视口只在「第一次打开这个项目」时用存档里的值。
+         为什么：这个 effect 会因为 reloadKey 变化（自动轮询发现文件被改、
+         生成完刷新）反复执行。如果每次都 setView(存档)，用户正在缩放/平移的
+         视角就被拽回去 —— 表现出来的就是"画面跳来跳去"。 */
+      const viewLoadedFor = useRef('')
+      useEffect(() => {
+        if (!pid) return
+        let alive = true
+        ;(async () => {
+          try {
+            const d = await call(rpc, 'projectOpen', { pid })
+            if (!alive) return
+            if (!d?.ok) { setErr(d?.error || '打不开项目'); setNodes([]); return }
+            const proj = d.project || {}
+            const v = proj.view
+            const first = viewLoadedFor.current !== pid
+            if (first && v && typeof v.x === 'number') {
+              setView(v)
+              viewLoadedFor.current = pid
+            }
+            const list = (proj.nodes || []).map((n) => ({
+              id: n.id,
+              path: n.file,
+              assetId: n.assetId,
+              kind: n.kind,
+              label: n.assetId ? String(n.assetId).split('/').pop() : '',
+              stage: n.stage || 'draft',
+              x: n.x, y: n.y, w: n.w, h: n.h,
+              aspect: n.aspect || null,     // 原图宽高比，拖大小时锁它
+              archive: n.archive || null,   // 档案（出生/判定/关系/去处）
+              name: n.name || '',           // 用户起的名字
+              cfg: n.cfg || null,           // 生图卡片的提示词/模型/尺寸
+            }))
+            setNodes(list)
+            setEdges(proj.edges || [])
+            setProjectName(proj.name || '')
+            if (first && !v) {
+              setTimeout(() => {
+                if (alive) fitRef.current && fitRef.current(list, hidden)
+              }, 60)
+            }
+          } catch (e) {
+            if (alive) { setErr(String(e?.message || e)); setNodes([]) }
+          }
+        })()
+        return () => { alive = false }
+      }, [pid, reloadKey])
+
+      /* ---- 自动刷新：项目文件变了就重拉 ----
+         生成工具在 Node 侧跑完会把节点写进项目 JSON，
+         画布不知道，所以这里轻量轮询 mtime（RPC 里只是 fs.stat，不 spawn Python）。
+         只在「没在拖东西」的时候拉，避免打断操作。 */
+      const lastMtime = useRef(0)
+      /* 自己刚保存完的两秒内，别把"自己写的文件"当成外部改动去重载 ——
+         否则每拖一下都会触发一次重载，撤销历史被清空、视角还可能抖。 */
+      const quietUntil = useRef(0)
+      useEffect(() => {
+        if (!pid || !rpc) return
+        let alive = true
+        let busy = false
+
+        const check = async () => {
+          if (!alive || busy) return
+          if (Date.now() < quietUntil.current) return
+          busy = true
+          try {
+            const d = await call(rpc, 'projectStat', { pid })
+            if (!alive || !d?.ok) return
+            const mt = d.mtime || 0
+            if (mt && lastMtime.current && mt !== lastMtime.current) {
+              // 拖拽/改大小进行中就别刷，等它结束
+              if (!drag.current && !resize.current && !pan.current) {
+                lastMtime.current = mt
+                /* 项目文件被别人改了（生成工具写进了新节点 / agent 改了画布）
+                   → 撤销栈作废。
+                   为什么：撤销是拿"旧快照"跟"当前"比，把不在快照里的节点
+                   当成"用户刚加的"删掉。外部改动之后，那些节点不是用户加的，
+                   按一下 Ctrl+Z 就会把它们连人带线一起删掉 —— 真的发生过，
+                   用户的第一版结果节点就是这样没的。 */
+                undoStack.current = []
+                redoStack.current = []
+                setCanUndo(false)
+                setCanRedo(false)
+                setReloadKeyLocal((k) => k + 1)
+              }
+            } else if (mt && !lastMtime.current) {
+              lastMtime.current = mt
+            }
+          } catch { /* 网络抖动忽略 */ }
+          finally { busy = false }
+        }
+
+        const timer = setInterval(check, 2500)
+        return () => { alive = false; clearInterval(timer) }
+      }, [pid, rpc])
+
+      /* ---- 缩略图 ---- */
+      useEffect(() => {
+        if (!nodes || !nodes.length || !pid) return
+        let alive = true
+        ;(async () => {
+          /* 一次拿回整个项目的**缩略图**（720px JPEG）。
+             以前是每张图一次 RPC、每张传原图 base64 —— 17 张就是
+             17 次往返 + 25MB 字符串 + 210MB GPU 纹理。现在一次调用约 2MB。
+             画布上卡片只有 200 多像素宽，用原图纯属浪费，还会掉帧。
+             原图只在"双击看大图"时才拉（见 openZoom）。 */
+          try {
+            const d = await call(rpc, 'imageBatch', { pid })
+            if (!alive || !d?.ok) return
+            const add = {}
+            for (const [path, b64] of Object.entries(d.images || {})) {
+              add[path] = 'data:image/jpeg;base64,' + b64
+            }
+            if (alive && Object.keys(add).length) {
+              setSrcs((cur) => ({ ...cur, ...add }))
+            }
+          } catch { /* 拉不到就保持空白，下次刷新再试 */ }
+        })()
+        return () => { alive = false }
+      }, [nodes && nodes.length, pid])
+
+      const lastMouse = useRef({ x: 0, y: 0 })
+      const removeRef = useRef(null)
+
+      /* ══ 交互核心 ══
+         ┌ 左键拖空白 → 框选
+         ├ 中键拖 / 空格+左键拖 → 平移
+         ├ 拖节点 → 移动（智能参考线优先，其次网格吸附；按 Alt 关掉吸附）
+         └ 选中后拖右下角手柄 → 改大小
+      */
+
+      const GRID = 20                       // 网格吸附单位
+      const SNAP_DIST = 6                   // 参考线吸附阈值（屏幕像素）
+      const MIN_SIZE = 60
+
+      const nodesRef = useRef(null)
+      nodesRef.current = nodes
+
+      /* ---- 撤销 / 重做 ----
+         用 ref 存历史：setState 是异步的，靠 state 存历史会丢快照。
+         只在「一次操作结束」时压栈（松手 / 加删 / 换组 / 改大小）。 */
+      const undoStack = useRef([])
+      const redoStack = useRef([])
+      const [canUndo, setCanUndo] = useState(false)
+      const [canRedo, setCanRedo] = useState(false)
+
+      const snapOf = (ns) => (ns || []).map((n) => ({
+        id: n.id, assetId: n.assetId, path: n.path, kind: n.kind,
+        x: Math.round(n.x), y: Math.round(n.y),
+        w: Math.round(n.w), h: Math.round(n.h), stage: n.stage,
+      }))
+
+      /* 恢复快照。除了改位置/大小/分组，还能把「被删掉的节点」加回来 ——
+         所以撤销删除也能用（新节点会重新分配 id，但位置和分组还原）。 */
+      const restore = useCallback(async (s) => {
+        const cur = nodesRef.current || []
+        const curIds = new Set(cur.map((n) => n.id))
+        const targetIds = new Set(s.map((x) => x.id))
+        const missing = s.filter((x) => !curIds.has(x.id))
+        const extra = cur.filter((n) => !targetIds.has(n.id))
+
+        // 缺的 → 重新加回后端
+        const added = []
+        for (const m of missing) {
+          if (!m.assetId) continue
+          try {
+            const r = await call(rpc, 'projectAddNode',
+              { pid, asset_id: m.assetId, stage: m.stage })
+            if (r?.ok && r.node) {
+              added.push({
+                id: r.node.id, path: r.node.file, assetId: r.node.assetId,
+                kind: r.node.kind, stage: r.node.stage,
+                x: m.x, y: m.y, w: m.w, h: m.h,
+              })
+            }
+          } catch { /* 单张失败跳过 */ }
+        }
+
+        // 多出来的（撤销一次"加图"）→ 从后端移除
+        for (const x of extra) {
+          try { await call(rpc, 'projectRemoveNode', { pid, nodeId: x.id }) } catch {}
+        }
+
+        const base = cur.filter((n) => targetIds.has(n.id))
+        const merged = [...base.map((n) => {
+          const h = s.find((x) => x.id === n.id)
+          return h ? { ...n, x: h.x, y: h.y, w: h.w, h: h.h, stage: h.stage } : n
+        }), ...added]
+
+        // 新增的节点要同步位置到后端
+        if (added.length) {
+          const moves = merged.map((n) => ({
+            nodeId: n.id, x: Math.round(n.x), y: Math.round(n.y), stage: n.stage,
+          }))
+          try { await call(rpc, 'projectMove', { pid, moves }) } catch {}
+        }
+
+        setNodes(merged)
+        setSel([])
+        setDirty(true)
+      }, [rpc, pid])
+
+      const pushHistory = useCallback(() => {
+        const s = snapOf(nodesRef.current)
+        const last = undoStack.current[undoStack.current.length - 1]
+        if (last && JSON.stringify(last) === JSON.stringify(s)) return
+        undoStack.current.push(s)
+        if (undoStack.current.length > 80) undoStack.current.shift()
+        redoStack.current = []
+        setCanUndo(true)
+        setCanRedo(false)
+      }, [])
+
+      const undo = useCallback(async () => {
+        if (!undoStack.current.length) return
+        redoStack.current.push(snapOf(nodesRef.current))
+        await restore(undoStack.current.pop())
+        setCanUndo(undoStack.current.length > 0)
+        setCanRedo(true)
+      }, [restore])
+
+      const redo = useCallback(async () => {
+        if (!redoStack.current.length) return
+        undoStack.current.push(snapOf(nodesRef.current))
+        await restore(redoStack.current.pop())
+        setCanRedo(redoStack.current.length > 0)
+        setCanUndo(true)
+      }, [restore])
+
+      /* ---- 智能参考线 ---- */
+      const [guides, setGuides] = useState([])   // [{v:bool, pos:number}]
+
+      /* 算被拖动组的吸附偏移 + 参考线。
+         参考线优先于网格：对齐到别的图比对齐到网格更符合直觉。 */
+      const calcSnap = useCallback((moving, all, useGrid) => {
+        if (!moving.length) return { dx: 0, dy: 0, guides: [] }
+
+        const bx0 = Math.min(...moving.map((n) => n.x))
+        const bx1 = Math.max(...moving.map((n) => n.x + n.w))
+        const by0 = Math.min(...moving.map((n) => n.y))
+        const by1 = Math.max(...moving.map((n) => n.y + n.h))
+
+        const movingIds = new Set(moving.map((n) => n.id))
+        const others = all.filter((n) => !movingIds.has(n.id))
+
+        const thr = SNAP_DIST / (viewRef.current.z || 1)
+
+        const vLines = [], hLines = []
+        for (const o of others) {
+          vLines.push(o.x, o.x + o.w / 2, o.x + o.w)
+          hLines.push(o.y, o.y + o.h / 2, o.y + o.h)
+        }
+        const myV = [bx0, (bx0 + bx1) / 2, bx1]
+        const myH = [by0, (by0 + by1) / 2, by1]
+
+        let bestV = null, bestH = null
+        for (const m of myV) {
+          for (const t of vLines) {
+            const d = t - m
+            if (Math.abs(d) <= thr && (!bestV || Math.abs(d) < Math.abs(bestV.d))) {
+              bestV = { d, pos: t }
+            }
+          }
+        }
+        for (const m of myH) {
+          for (const t of hLines) {
+            const d = t - m
+            if (Math.abs(d) <= thr && (!bestH || Math.abs(d) < Math.abs(bestH.d))) {
+              bestH = { d, pos: t }
+            }
+          }
+        }
+
+        const gl = []
+        let dx = 0, dy = 0
+        if (bestV) { dx = bestV.d; gl.push({ v: true, pos: bestV.pos }) }
+        else if (useGrid) { dx = Math.round(bx0 / GRID) * GRID - bx0 }
+
+        if (bestH) { dy = bestH.d; gl.push({ v: false, pos: bestH.pos }) }
+        else if (useGrid) { dy = Math.round(by0 / GRID) * GRID - by0 }
+
+        return { dx, dy, guides: gl }
+      }, [])
+
+      /* ---- 框选 ---- */
+      const [box, setBox] = useState(null)        // 屏幕坐标 {x0,y0,x1,y1}
+      const boxSel = useRef(null)
+      const boxBase = useRef([])                  // 加选时保留的原有选择
+
+      /* ---- 空格 = 平移模式 ---- */
+      const spaceRef = useRef(false)
+      const [spaceMode, setSpaceMode] = useState(false)
+      useEffect(() => {
+        const dn = (e) => {
+          if (e.code === 'Space' && !e.repeat) {
+            // 空格在输入框里是打字，别抢
+            const t = e.target
+            if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return
+            spaceRef.current = true
+            setSpaceMode(true)
+          }
+        }
+        const up = (e) => {
+          if (e.code === 'Space') { spaceRef.current = false; setSpaceMode(false) }
+        }
+        window.addEventListener('keydown', dn)
+        window.addEventListener('keyup', up)
+        return () => {
+          window.removeEventListener('keydown', dn)
+          window.removeEventListener('keyup', up)
+        }
+      }, [])
+
+      /* ---- 改大小 ---- */
+      const resize = useRef(null)
+
+      const onDown = (e) => {
+        if (e.target.closest('.yc-node') || e.target.closest('.yc-foot')
+            || e.target.closest('.yc-menu') || e.target.closest('.yc-tip')
+            || e.target.closest('.yc-pick')) return
+        hideMenu()
+
+        const el = canvasRef.current
+        const rect = el ? el.getBoundingClientRect() : { left: 0, top: 0 }
+
+        // 中键 或 空格+左键 → 平移
+        if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
+          e.preventDefault()
+          pan.current = { sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y }
+          return
+        }
+        if (e.button !== 0) return
+
+        // 左键拖空白 → 框选
+        const x = e.clientX - rect.left
+        const y = e.clientY - rect.top
+        const additive = e.shiftKey || e.ctrlKey || e.metaKey
+        boxBase.current = additive ? sel : []
+        boxSel.current = { sx: e.clientX, sy: e.clientY, ox: x, oy: y }
+        setBox({ x0: x, y0: y, x1: x, y1: y })
+        if (!additive) setSel([])
+      }
+
+      /* ---- 滚轮缩放（以光标为中心） ----
+         必须手动 addEventListener 并指定 {passive:false}。
+         React 的 onWheel 走的是被动监听器，里面调 preventDefault() 会报
+         "Unable to preventDefault inside passive event listener invocation"，
+         而且拦不住页面滚动 —— 缩放时整个面板跟着滚。 */
+      const canvasRef = useRef(null)
+      useEffect(() => {
+        const el = canvasRef.current
+        if (!el || typeof el.addEventListener !== 'function') return
+        const onWheel = (e) => {
+          e.preventDefault()
+
+          // 触控板的横向滑动（deltaX）不该缩放；deltaY 为 0 也一样
+          if (!e.deltaY) return
+
+          /* 滚轮落在能滚的东西上（提示词输入框、下拉框）就别缩放画布 ——
+             否则想翻提示词里的文字，画布跟着放大缩小。 */
+          const t = e.target
+          if (t && t.closest && t.closest('textarea, select, input')) return
+          // 正在拖东西的时候不缩放：手感会飘
+          if (drag.current || pan.current || resize.current) return
+
+          const rect = el.getBoundingClientRect()
+          const mx = e.clientX - rect.left, my = e.clientY - rect.top
+
+          /* 必须用函数式更新。
+             原来读 viewRef.current：它是 render 时写入的，快速连续滚动时
+             两次事件之间还没 render，读到的还是旧值 —— 基点算错，
+             画面就会一顿一顿地跳。 */
+          setView((v) => {
+            const bx = (mx - v.x) / v.z
+            const by = (my - v.y) / v.z
+            // 触控板一次能发上百个事件，按 deltaY 大小调整步长更跟手
+            const step = Math.min(1.6, Math.max(0.4, Math.abs(e.deltaY) / 100))
+            const k = e.deltaY > 0 ? 1 / (1 + 0.1 * step) : (1 + 0.1 * step)
+            const nz = Math.min(4, Math.max(0.08, v.z * k))
+            return { x: mx - bx * nz, y: my - by * nz, z: nz }
+          })
+        }
+        el.addEventListener('wheel', onWheel, { passive: false })
+        return () => el.removeEventListener('wheel', onWheel)
+      }, [])
+
+
+      useEffect(() => {
+        const track = (e) => { lastMouse.current = { x: e.clientX, y: e.clientY } }
+        const move = (e) => {
+          const z = viewRef.current.z || 1
+
+          /* ---- 拉线 ---- */
+          if (linkRef.current) {
+            setLinkTo(worldOf(e.clientX, e.clientY))
+            return
+          }
+
+          /* ---- 平移 ---- */
+          if (pan.current) {
+            const p = pan.current
+            setView((v) => ({ ...v, x: p.ox + (e.clientX - p.sx),
+                                     y: p.oy + (e.clientY - p.sy) }))
+            return
+          }
+
+          /* ---- 框选 ---- */
+          if (boxSel.current) {
+            const b = boxSel.current
+            setBox({
+              x0: Math.min(b.ox, b.ox + (e.clientX - b.sx)),
+              y0: Math.min(b.oy, b.oy + (e.clientY - b.sy)),
+              x1: Math.max(b.ox, b.ox + (e.clientX - b.sx)),
+              y1: Math.max(b.oy, b.oy + (e.clientY - b.sy)),
+            })
+            return
+          }
+
+          /* ---- 改大小 ---- */
+          if (resize.current) {
+            const r = resize.current
+            const dx = (e.clientX - r.sx) / z
+            const dy = (e.clientY - r.sy) / z
+
+            setNodes((ns) => ns.map((n) => {
+              if (n.id !== r.id) return n
+
+              /* 锁原图比例：图片不能被拉变形。
+                 取"主导方向"：水平拖得多就按宽算，垂直拖得多就按高算，
+                 另一个维度按比例推出来。这样两个方向拖都跟手。 */
+              const asp = r.aspect || (r.w0 / r.h0) || 1
+              const horiz = Math.abs(dx) >= Math.abs(dy)
+
+              let w, hh
+              if (horiz) {
+                w = Math.max(MIN_SIZE, r.w0 + dx)
+                if (!e.altKey) w = Math.round(w / GRID) * GRID
+                hh = w / asp
+              } else {
+                hh = Math.max(MIN_SIZE, r.h0 + dy)
+                if (!e.altKey) hh = Math.round(hh / GRID) * GRID
+                w = hh * asp
+              }
+
+              // 保护：比例极端时也别小到看不见
+              if (w < MIN_SIZE) { w = MIN_SIZE; hh = w / asp }
+              if (hh < MIN_SIZE) { hh = MIN_SIZE; w = hh * asp }
+
+              return { ...n, w: Math.round(w * 10) / 10, h: Math.round(hh * 10) / 10 }
+            }))
+            return
+          }
+
+          /* ---- 拖节点 ---- */
+          if (drag.current) {
+            const d = drag.current
+            const rawDx = (e.clientX - d.sx) / z
+            const rawDy = (e.clientY - d.sy) / z
+
+            // 先算原始位置
+            const moving = []
+            const next = (nodesRef.current || []).map((n) => {
+              const s0 = d.starts[n.id]
+              if (!s0) return n
+              const nn = { ...n, x: s0.x + rawDx, y: s0.y + rawDy }
+              moving.push(nn)
+              return nn
+            })
+
+            // Alt = 关掉吸附
+            let dx = 0, dy = 0, gl = []
+            if (!e.altKey) {
+              const r = calcSnap(moving, nodesRef.current || [], true)
+              dx = r.dx; dy = r.dy; gl = r.guides
+            }
+
+            setGuides(gl)
+            setNodes(next.map((n) => {
+              const s0 = d.starts[n.id]
+              if (!s0) return n
+              return { ...n, x: n.x + dx, y: n.y + dy }
+            }))
+          }
+        }
+
+        const up = () => {
+          /* 拉线结束 → 落在谁身上就连给谁 */
+          if (linkRef.current) {
+            dropLink(lastMouse.current.x, lastMouse.current.y)
+            return
+          }
+
+          /* 平移结束 */
+          if (pan.current) { pan.current = null; setDirty(true) }
+
+          /* 框选结束 → 选中框内节点 */
+          if (boxSel.current) {
+            const b = boxSel.current
+            boxSel.current = null
+            const bx0 = b.ox, by0 = b.oy
+            const bx1 = b.ox + (lastMouse.current.x - b.sx)
+            const by1 = b.oy + (lastMouse.current.y - b.sy)
+            const x0 = Math.min(bx0, bx1), x1 = Math.max(bx0, bx1)
+            const y0 = Math.min(by0, by1), y1 = Math.max(by0, by1)
+            const v = viewRef.current
+            const hit = (nodesRef.current || []).filter((n) => {
+              const sx = n.x * v.z + v.x
+              const sy = n.y * v.z + v.y
+              const sw = n.w * v.z
+              const sh = n.h * v.z
+              // 相交即选中（Figma 风格）
+              return sx < x1 && sx + sw > x0 && sy < y1 && sy + sh > y0
+            }).map((n) => n.id)
+            setSel([...new Set([...(boxBase.current || []), ...hit])])
+            setBox(null)
+          }
+
+          /* 改大小结束 */
+          if (resize.current) { resize.current = null; pushHistory(); setDirty(true) }
+
+          /* 拖节点结束 */
+          if (drag.current) {
+            const d = drag.current
+            drag.current = null
+            setGuides([])
+            if (d.altCopy && d.ids.length === 1) {
+              /* Alt 拖 = 复制：拖走的是"原节点"，原地留一份副本 ——
+                 和 Photoshop 的 Alt 拖一致（拖出来的那份跟着鼠标，原位留原件）。
+                 后端 clone 默认把副本放在右下 60px，这里再把它挪回起点。 */
+              const id = d.ids[0]
+              const s = d.starts[id] || { x: 0, y: 0 }
+              const cur = (nodesRef.current || []).find((x) => x.id === id)
+              call(rpc, 'nodeClone', { pid, nodeId: id }).then(async (r) => {
+                if (r?.ok && r.node) {
+                  try {
+                    await call(rpc, 'projectMove', { pid, moves: [{
+                      nodeId: r.node.id,
+                      x: Math.round(s.x), y: Math.round(s.y),
+                      stage: (cur && cur.stage) || 'draft',
+                    }] })
+                  } catch { /* 位置没写回也能用 */ }
+                  setReloadKeyLocal((k) => k + 1)
+                  say('已复制一份')
+                } else if (r?.error) {
+                  say(r.error, true)
+                }
+              })
+            } else {
+              pushHistory()
+            }
+            setDirty(true)
+          }
+        }
+
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mousemove', track)
+        window.addEventListener('mouseup', up)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mousemove', track)
+          window.removeEventListener('mouseup', up)
+        }
+      }, [calcSnap, pushHistory, removeRef])
+
+      /* ---- 快捷键：撤销 / 重做 / 全选 / 删除 ---- */
+      useEffect(() => {
+        const onKey = (e) => {
+          const t = e.target
+          if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return
+
+          const mod = e.ctrlKey || e.metaKey
+          if (mod && e.code === 'KeyZ') {
+            e.preventDefault()
+            if (e.shiftKey) redo(); else undo()
+            return
+          }
+          if (mod && e.code === 'KeyY') { e.preventDefault(); redo(); return }
+          if (mod && e.code === 'KeyA') {
+            e.preventDefault()
+            setSel((nodesRef.current || []).map((n) => n.id))
+            return
+          }
+          if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) {
+            e.preventDefault()
+            removeRef.current && removeRef.current(sel)
+            return
+          }
+          if (e.key === 'Escape') {
+            if (menu) hideMenu()
+            else if (zoom) setZoom(null)
+            else if (sel.length) setSel([])
+            else if (onClose) onClose()
+          }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [menu, zoom, sel, onClose, undo, redo])
+
+
+      const startDrag = (e, n) => {
+        if (e.button !== 0) return
+        e.stopPropagation()
+
+        // shift / ctrl 点 = 加入或移出选择
+        let group
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+          group = sel.includes(n.id)
+            ? sel.filter((x) => x !== n.id)
+            : [...sel, n.id]
+          setSel(group)
+          if (!group.includes(n.id)) return   // 刚被取消，不拖
+        } else {
+          group = sel.includes(n.id) ? sel : [n.id]
+          setSel(group)
+        }
+
+        // 记录整组起点，拖动时整组一起动
+        const starts = {}
+        for (const node of nodes || []) {
+          if (group.includes(node.id)) starts[node.id] = { x: node.x, y: node.y }
+        }
+        // Alt = 复制拖（PS 的习惯）：拖动照常，松手时原地留一份副本
+        drag.current = { ids: group, starts, sx: e.clientX, sy: e.clientY,
+                         altCopy: !!e.altKey }
+      }
+
+      /* ══ 连线 · 生图卡片 ══ */
+
+      /* 屏幕坐标 → 世界坐标（画布内位移 + 缩放都要还原） */
+      const worldOf = (clientX, clientY) => {
+        const el = canvasRef.current
+        const r = el ? el.getBoundingClientRect() : { left: 0, top: 0 }
+        const v = viewRef.current
+        return { x: (clientX - r.left - v.x) / v.z, y: (clientY - r.top - v.y) / v.z }
+      }
+
+      /* 屏幕坐标落在哪个节点上（后画的盖住先画的，所以倒序找） */
+      const hitNode = (clientX, clientY) => {
+        const p = worldOf(clientX, clientY)
+        const list = nodesRef.current || []
+        for (let i = list.length - 1; i >= 0; i--) {
+          const n = list[i]
+          if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) return n
+        }
+        return null
+      }
+
+      /* 从节点右侧拉一根线。松手落在哪个节点上就连到哪个。 */
+      const startLink = (e, n) => {
+        e.stopPropagation()
+        e.preventDefault()
+        linkRef.current = { from: n.id }
+        setLinkTo(worldOf(e.clientX, e.clientY))
+      }
+
+      const dropLink = async (clientX, clientY) => {
+        const src = linkRef.current
+        linkRef.current = null
+        setLinkTo(null)
+        if (!src) return
+        const target = hitNode(clientX, clientY)
+        if (!target || target.id === src.from) return
+        // 先本地画上，失败再回滚 —— 等一个来回再画线手感很差
+        const tmp = { id: 'tmp' + Date.now(), from: src.from, to: target.id }
+        setEdges((es) => [...es, tmp])
+        try {
+          const r = await call(rpc, 'edgeAdd', { pid, from: src.from, to: target.id })
+          if (r?.ok && r.edge) {
+            setEdges((es) => es.map((x) => (x.id === tmp.id ? r.edge : x)))
+          } else {
+            setEdges((es) => es.filter((x) => x.id !== tmp.id))
+            if (r?.error) setErr(r.error)
+          }
+        } catch (e) {
+          setEdges((es) => es.filter((x) => x.id !== tmp.id))
+          setErr('连线失败：' + String(e?.message || e))
+        }
+      }
+
+      const dropEdge = async (edge) => {
+        if (!edge || String(edge.id).startsWith('tmp')) return
+        setEdges((es) => es.filter((x) => x.id !== edge.id))
+        try { await call(rpc, 'edgeRemove', { pid, edgeId: edge.id }) } catch {}
+      }
+
+      /* 生图卡片改配置：本地立即生效，800ms 后写盘 */
+      const updateGen = (id, patch, persist = true) => {
+        setNodes((ns) => ns.map((n) => (n.id === id
+          ? { ...n, cfg: { ...(n.cfg || {}), ...patch } } : n)))
+        if (!persist) return
+        clearTimeout(genTimers.current[id])
+        genTimers.current[id] = setTimeout(async () => {
+          try { await call(rpc, 'genUpdate', { pid, nodeId: id, cfg: patch }) } catch {}
+        }, 800)
+      }
+
+      /* 跑一张。故意不并发：一次只跑一张，用户要一张一张看。 */
+      const runGen = async (n) => {
+        if (!n || !n.id) return
+        if (genBusy[n.id] && genBusy[n.id].indexOf('生成中') === 0) return
+        setGenBusy((b) => ({ ...b, [n.id]: '生成中…（等几十秒）' }))
+        try {
+          const r = await call(rpc, 'genRun', { pid, nodeId: n.id })
+          if (!r?.ok) {
+            setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(r?.error || '未知') }))
+            return
+          }
+          const k = (r.files || []).length
+          setGenBusy((b) => ({ ...b, [n.id]: `好了 · ${k} 张`
+            + (r.refs ? ` · 参考图 ${r.refs}` : ' · 无参考图')
+            + (r.mock ? ' · MOCK' : '') }))
+          setReloadKeyLocal((x) => x + 1)
+        } catch (e) {
+          setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(e?.message || e) }))
+        }
+      }
+
+      /* ══ 批量导入本地图片 ══
+
+         为什么不靠拖拽：DSH 在 document 上装了全页拖放（显示"文件或图片拖动到
+         此处即可添加"那个遮罩）。画布再拦 drop，它的遮罩收不到结束事件，会永远
+         卡在屏幕上 —— ADR-0003 记过这次事故。
+         全屏画布也一样：它是 createPortal 到 document.body，仍在同一个 document 里，
+         所以"全屏也拖不进去"是同一个原因，不是全屏坏了。
+
+         改用文件选择器：完全绕开拖放事件，不和 DSH 抢任何东西，
+         多选、Ctrl+A 全选都行，全屏下同样可用。 */
+      const fileInputRef = useRef(null)
+
+      const importFiles = async (files, anchorWorld) => {
+        const list = Array.from(files || [])
+          .filter((f) => /^image\//.test(f.type || ''))
+        if (!list.length) { say('没有可导入的图片', true); return }
+
+        /* 按文件名自然排序：MJ 下载的 _0 _1 _2 … _10 必须保序。
+           普通字符串排序会把 _10 排到 _2 前面。 */
+        list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+
+        const start = anchorWorld
+          || worldOf(window.innerWidth / 2, window.innerHeight / 2)
+        const COLS = 4, GAP = 24, SIZE = 220
+        let ok = 0
+        let failed = 0
+
+        say(`导入中 0/${list.length}…`)
+        for (let i = 0; i < list.length; i++) {
+          try {
+            const dataUrl = await new Promise((res, rej) => {
+              const fr = new FileReader()
+              fr.onload = () => res(String(fr.result || ''))
+              fr.onerror = () => rej(new Error('读取失败'))
+              fr.readAsDataURL(list[i])
+            })
+            const r = await call(rpc, 'assetImport',
+              { name: list[i].name, dataBase64: dataUrl })
+            if (!r?.ok) { failed++; continue }
+
+            const x = start.x + (i % COLS) * (SIZE + GAP)
+            const y = start.y + Math.floor(i / COLS) * (SIZE + GAP)
+            const a = await call(rpc, 'projectAddNode', {
+              pid, asset_id: r.assetId,
+              x: Math.round(x), y: Math.round(y), stage: 'draft',
+            })
+            if (a?.ok) ok++
+            else failed++
+          } catch { failed++ }
+          if (i % 3 === 2) say(`导入中 ${i + 1}/${list.length}…`)
+        }
+        setReloadKeyLocal((k) => k + 1)
+        say(failed ? `导入完成：成功 ${ok}，失败 ${failed}` : `已导入 ${ok} 张`,
+            failed > 0)
+      }
+
+      /* ══ 把外部图片拉进画布（粘进来 / 单张）══
+
+         为什么要先落盘：拖进来的 File、粘贴的截图，本身只活在浏览器内存里，
+         刷新就没了。所以要存成和生成图一样的素材（assets/library 里
+         一张图 + 一个同名档案件），画布引用的是素材 id，不是内存里的 blob。
+
+         粘 → 只有剪贴板里真的是图片才接管；粘文字照常给对话框 */
+      const importFile = async (file, world) => {
+        if (!file) return
+        if (!/^image\//.test(file.type || '')) {
+          say('只能放图片进来（' + (file.type || '未知类型') + '）', true)
+          return
+        }
+        say('正在导入…')
+        try {
+          /* 用 FileReader 而不是自己 for 循环拼 base64。
+             自己拼是同步的：一张 5MB 的图会把主线程卡住好几百毫秒，
+             表现就是"粘一下整个界面顿住"。FileReader 是浏览器原生异步。 */
+          const dataUrl = await new Promise((res, rej) => {
+            const fr = new FileReader()
+            fr.onload = () => res(String(fr.result || ''))
+            fr.onerror = () => rej(new Error('读取文件失败'))
+            fr.readAsDataURL(file)
+          })
+          if (!dataUrl) throw new Error('读不出图片内容')
+
+          const r = await call(rpc, 'assetImport', {
+            name: file.name || ('粘贴的图-' + Date.now() + '.png'),
+            dataBase64: dataUrl,
+          })
+          if (!r?.ok) { say(r?.error || '导入失败', true); return }
+
+          const pos = world || worldOf(window.innerWidth / 2, window.innerHeight / 2)
+          const a = await call(rpc, 'projectAddNode', {
+            pid, asset_id: r.assetId,
+            x: Math.round(pos.x - 110), y: Math.round(pos.y - 110),
+            stage: 'draft',
+          })
+          if (!a?.ok) { say(a?.error || '放进画布失败', true); return }
+          setReloadKeyLocal((k) => k + 1)
+          say(r.reused
+            ? '这张库里已有，直接复用（没多占空间）'
+            : '已放进画布 · ' + (r.size || ''))
+        } catch (e) {
+          say('导入失败：' + String(e?.message || e), true)
+        }
+      }
+
+      /* 粘贴：只在鼠标位于画布内、且剪贴板里确实是图片时才接管。
+         必须用 capture 阶段 —— 对话框的粘贴监听跑在后面，不抢先就被它吃了。 */
+      useEffect(() => {
+        if (!pid) return
+        const onPaste = (e) => {
+          const cd = e.clipboardData
+          if (!cd) return
+
+          let file = null
+          for (const f of cd.files || []) {
+            if ((f.type || '').indexOf('image/') === 0) { file = f; break }
+          }
+          if (!file) {
+            for (const it of cd.items || []) {
+              if (it.kind === 'file' && (it.type || '').indexOf('image/') === 0) {
+                file = it.getAsFile()
+                if (file) break
+              }
+            }
+          }
+          if (!file) return          // 纯文字 → 放行，交给对话框
+
+          const el = canvasRef.current
+          if (!el) return
+          const rect = el.getBoundingClientRect()
+          const m = lastMouse.current
+          const mx = m && m.x ? m.x : rect.left + rect.width / 2
+          const my = m && m.y ? m.y : rect.top + rect.height / 2
+          const inside = mx >= rect.left && mx <= rect.right
+            && my >= rect.top && my <= rect.bottom
+          if (!inside) return        // 鼠标不在画布上 → 还是交给对话框
+
+          e.preventDefault()
+          e.stopPropagation()
+          importFile(file, worldOf(mx, my))
+        }
+        document.addEventListener('paste', onPaste, true)
+        return () => document.removeEventListener('paste', onPaste, true)
+      }, [pid])
+
+      /* ══ 发到对话框 ══
+      
+         用户要的是「点一下就出现在对话框附件栏」，不是拖拽 —— 拖拽和移动图片
+         抢同一个手势，误触代价太高。
+         
+         走 DSH 自己的通道，不自己造轮子：
+           ① 页面里有 file input 就直接塞给它（最标准，DSH 的附件读取器走这个）
+           ② 没有就模拟一次 drop —— DSH 在 document 上装了拖放监听，
+              构造 DataTransfer + File 派发 drop，它会当成用户拖进来处理
+         两条都用真实的 File 对象，所以上传、缩略图、进度都是 DSH 自己的。 */
+      const sendToChat = async (n) => {
+        const src = srcs[n.path]
+        if (!src) { say('这张图还没加载出来', true); return }
+        setGenBusy((b) => ({ ...b, [n.id]: '发送中…' }))
+        try {
+          const m = /^data:([^;]+);base64,(.*)$/.exec(src)
+          if (!m) throw new Error('图片格式看不懂')
+          const bin = atob(m[2])
+          const buf = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+          const fname = (n.name || n.label || 'youhui') + '.png'
+          const file = new File([buf], fname, { type: m[1] || 'image/png' })
+
+          /* ① 走 DSH 自己的文件输入。
+             已核实：聊天输入框里有个隐藏的 <input type=file multiple accept="image/*">，
+             onChange 会把 File 变成草稿附件（草稿栏里那个缩略图）。
+             挑"多个 + 收图片 + 没禁用"的那个 —— 页面上不止一个 file input。 */
+          /* 必须排除画布自己的导入框（它是 multiple + accept=image/*，
+             条件完全一样，不排除就会被错认，变成"发到自己的导入框里"）。 */
+          const all = Array.from(document.querySelectorAll('input[type="file"]'))
+            .filter((el) => !el.hasAttribute('data-youhui'))
+          const byImage = all.find((el) => !el.disabled && el.multiple
+            && String(el.accept || '').indexOf('image') >= 0)
+          const byMultiple = all.find((el) => !el.disabled && el.multiple)
+          const input = byImage || byMultiple
+
+          if (input) {
+            const dt = new DataTransfer()
+            dt.items.add(file)
+            input.files = dt.files
+            input.dispatchEvent(new Event('change', { bubbles: true }))
+            // DSH 处理完会清空 value —— 拿它当"确实收到了"的凭据
+            const handled = input.value === ''
+            say(handled
+              ? '已放进对话框附件栏，可以按发送了'
+              : '已交给对话框，但没收到确认（没反应就再点一次）',
+              !handled)
+            return
+          }
+
+          // 输入框现在不收附件（agent 正在跑，或会话不可用）
+          if (all.length) {
+            say('对话框现在不接收附件（等这一轮回复结束再发）', true)
+            return
+          }
+
+          // ② 模拟 drop
+          const ta = document.querySelector('textarea')
+          const target = (ta && (ta.closest('form') || ta.parentElement)) || document.body
+          const dt = new DataTransfer()
+          dt.items.add(file)
+          for (const type of ['dragenter', 'dragover', 'drop']) {
+            target.dispatchEvent(new DragEvent(type, {
+              dataTransfer: dt, bubbles: true, cancelable: true,
+            }))
+          }
+          say('已放到对话框，可以直接发送')
+        } catch (e) {
+          say('发送失败：' + String(e?.message || e), true)
+        } finally {
+          setGenBusy((b) => {
+            const c = { ...b }
+            delete c[n.id]
+            return c
+          })
+        }
+      }
+
+      /* 复制节点。卡片 = 连参考图一起复制 —— 这就是「再生成一版」的正确姿势：
+         复制出来只改提示词，上一版原封不动留在画布上。 */
+      const cloneNodeAt = async (n) => {
+        hideMenu()
+        if (!n || !n.id) return
+        try {
+          const r = await call(rpc, 'nodeClone', { pid, nodeId: n.id })
+          if (!r?.ok) { setErr(r?.error || '复制失败'); return }
+          setReloadKeyLocal((k) => k + 1)
+        } catch (e) { setErr('复制失败：' + String(e?.message || e)) }
+      }
+
+      const addGenCard = async () => {        pushHistory()
+        try {
+          const r = await call(rpc, 'genAdd', { pid })
+          if (!r?.ok) throw new Error(r?.error || '加不进去')
+          const n = r.node
+          setNodes((ns) => [...(ns || []), {
+            id: n.id, path: '', assetId: '', kind: n.kind,
+            label: '生图', stage: n.stage, x: n.x, y: n.y, w: n.w, h: n.h,
+            aspect: null, archive: null, name: n.name || '', cfg: n.cfg || {},
+          }])
+        } catch (e) { setErr('加生图卡片失败：' + String(e?.message || e)) }
+      }
+
+      /* ---- 保存 ---- */
+      const save = useCallback(async () => {
+        if (!nodes || !pid) return
+        const moves = nodes.map((n) => ({
+          nodeId: n.id,
+          x: Math.round(n.x),
+          y: Math.round(n.y),
+          stage: n.stage,
+        }))
+        /* 用 viewRef 而不是闭包里的 view。
+           闭包里的 view 是 save 被创建那一刻的值 —— 拖完 800ms 才保存，
+           这期间用户滚了滚轮，存进去的就是**旧视角**；下次重载把它读回来，
+           画面"跳回"到 800ms 前。这是跳动最隐蔽的一个来源。 */
+        const vv = viewRef.current
+        const v = { x: Math.round(vv.x), y: Math.round(vv.y),
+                    z: Number(vv.z.toFixed(3)) }
+        try {
+          const r = await call(rpc, 'projectMove', { pid, moves, view: v })
+          if (!r?.ok) throw new Error(r?.error || '保存失败')
+          setDirty(false)
+          quietUntil.current = Date.now() + 2500   // 这 2.5 秒内别重载
+        } catch (e) { setErr('保存失败：' + String(e?.message || e)) }
+      }, [nodes, pid])
+
+      // 拖完 800ms 自动存
+      useEffect(() => {
+        if (!pickerOpen || pickerAssets) return
+        let alive = true
+        ;(async () => {
+          try {
+            const d = await call(rpc, 'assets', { limit: 200 })
+            if (alive) setPickerAssets(d?.assets || [])
+          } catch (e) { if (alive) setErr(String(e?.message || e)) }
+        })()
+        return () => { alive = false }
+      }, [pickerOpen, pickerAssets])
+
+      useEffect(() => {
+        if (!dirty) return
+        const t = setTimeout(() => save(), 800)
+        return () => clearTimeout(t)
+      }, [dirty, save])
+
+      const hideMenu = () => setMenu(null)
+
+      const showMenu = (e, n) => {
+        e.preventDefault(); e.stopPropagation()
+        setMenu({ x: e.clientX, y: e.clientY, node: n })
+      }
+
+      /* 卡片改名。名字存在 archive.dest.note 之外的地方不合适 ——
+         它是「这张图叫什么」，属于用户标注，放 archive.name 新开一个顶层字段。
+         走 archiveUpdate 的 birth.preset？不行，那是生成信息。
+         这里直接用 projectUpdateName（studio.py 新增）。 */
+      const [editing, setEditing] = useState(null)   // 正在编辑名字的 nodeId
+      const renameNode = async (id, name) => {
+        const v = String(name || '').trim().slice(0, 60)
+        setEditing(null)
+        const cur = (nodes || []).find((x) => x.id === id)
+        if (!cur || (cur.name || '') === v) return
+        setNodes((ns) => ns.map((n) => n.id === id ? { ...n, name: v } : n))
+        try {
+          await call(rpc, 'projectRename', { pid, nodeId: id, name: v })
+        } catch (e) { setErr('改名失败：' + String(e?.message || e)) }
+      }
+
+      /* 改判定状态。批量：选中多个就一起改。 */
+      const setJudge = async (ids, state, why) => {
+        hideMenu()
+        if (!ids.length) return
+        try {
+          for (const id of ids) {
+            await call(rpc, 'archiveUpdate', {
+              pid, nodeId: id,
+              patch: { judge: { state, why: why || '' } },
+            })
+          }
+          setNodes((ns) => ns.map((n) => ids.includes(n.id) ? {
+            ...n,
+            archive: {
+              ...(n.archive || {}),
+              judge: { ...((n.archive || {}).judge || {}), state, why: why || '' },
+            },
+          } : n))
+        } catch (e) { setErr('改判定失败：' + String(e?.message || e)) }
+      }
+
+      /* 拉最新档案（右键"看档案"时用，避免显示旧数据） */
+      const [detail, setDetail] = useState(null)   // {node, loading}
+      const openArchive = async (n) => {
+        hideMenu()
+        setDetail({ node: n, loading: true })
+        try {
+          const r = await call(rpc, 'projectOpen', { pid })
+          const fresh = (r?.project?.nodes || []).find((x) => x.id === n.id)
+          setDetail({ node: fresh || n, loading: false })
+        } catch (e) {
+          setDetail({ node: n, loading: false, err: String(e?.message || e) })
+        }
+      }
+
+      const setStage = (n, stage) => {
+        pushHistory()
+        setNodes((ns) => ns.map(x => x.id === n.id ? { ...x, stage } : x))
+        setDirty(true)
+        hideMenu()
+      }
+
+      /* 从画布移除（只出项目，素材图不删）
+         注意：删除是不可撤销的 —— 节点已经从项目 JSON 里删掉了，
+         撤销栈只记位置/大小/分组，恢复不了已删的节点。
+         所以这里不压历史（否则用户按 Ctrl+Z 会以为能救回来）。 */
+      const removeNodes = async (ids) => {
+        hideMenu()
+        if (!ids.length) return
+        pushHistory()          // 可以撤销：restore() 用 assetId 把节点加回来
+        try {
+          for (const id of ids) await call(rpc, 'projectRemoveNode', { pid, nodeId: id })
+          setNodes((ns) => ns.filter((n) => !ids.includes(n.id)))
+          setSel([])
+        } catch (e) { setErr('移除失败：' + String(e?.message || e)) }
+      }
+
+      // removeNodes 定义在后面，keydown 里通过 ref 调
+      removeRef.current = removeNodes
+
+      /* 从素材库加进来 */
+      const addAsset = async (a) => {
+        pushHistory()
+        try {
+          const r = await call(rpc, 'projectAddNode',
+            { pid, asset_id: a.id, stage: 'draft' })
+          if (!r?.ok) throw new Error(r?.error || '加不进去')
+          const n = r.node
+          setNodes((ns) => [...(ns || []), {
+            id: n.id, path: n.file, assetId: n.assetId, kind: n.kind,
+            label: String(n.assetId || '').split('/').pop(),
+            stage: n.stage, x: n.x, y: n.y, w: n.w, h: n.h,
+            aspect: n.aspect || null,
+            archive: n.archive || null,
+            name: n.name || '',
+          }])
+          setPickerOpen(false)
+        } catch (e) { setErr('添加失败：' + String(e?.message || e)) }
+      }
+
+      const fit = (useNodes, useHidden) => {
+        const list = useNodes || nodes || []
+        const hid = useHidden || hidden
+        const vis = list.filter(n => !hid.includes(n.stage))
+        if (!vis.length) { setView({ x: 60, y: 90, z: 1 }); return }
+
+        const x0 = Math.min(...vis.map(n => n.x))
+        const y0 = Math.min(...vis.map(n => n.y))
+        const x1 = Math.max(...vis.map(n => n.x + n.w))
+        const y1 = Math.max(...vis.map(n => n.y + n.h))
+
+        // 可用区域：顶部留 30（避开窗口标题栏），底部留 130（控制条 + 提示）
+        const W = window.innerWidth
+        const H = window.innerHeight
+        const PADX = 60, PADT = 40, PADB = 140
+        const availW = Math.max(200, W - PADX * 2)
+        const availH = Math.max(200, H - PADT - PADB)
+
+        const raw = Math.min(availW / (x1 - x0 || 1), availH / (y1 - y0 || 1))
+        // 下限 20%（再小就点不准了），上限 100%
+        // 用 20% 而不是 35%：宁可小一点也要让所有图真的进画面，
+        // 否则用户还得自己找。反正适配之后可以滚轮放大。
+        const z = Math.max(0.2, Math.min(1, Math.floor(raw * 20) / 20))
+
+        // 横向总是居中
+        const vx = W / 2 - ((x0 + x1) / 2) * z
+
+        // 纵向：放得下就居中；放不下就从顶部开始（否则第一行会被切掉）
+        const contentH = (y1 - y0) * z
+        const vy = contentH <= availH
+          ? PADT + availH / 2 - ((y0 + y1) / 2) * z
+          : PADT - y0 * z + 6
+
+        setView({ x: vx, y: vy, z })
+      }
+
+      fitRef.current = fit
+
+      const toggleStage = (id) => {
+        setHidden((h) => h.includes(id) ? h.filter(x => x !== id) : [...h, id])
+        setDirty(true)
+      }
+
+      useEffect(() => {
+        const onKey = (e) => {
+          if (e.key !== 'Escape') return
+          if (menu) hideMenu()
+          else if (zoom) setZoom(null)
+          else if (onClose) onClose()   // 内嵌模式没有关闭动作
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [menu, zoom, onClose])
+
+      const vis = (nodes || []).filter(n => !hidden.includes(n.stage))
+      const byId = {}
+      ;(nodes || []).forEach(n => { byId[n.id] = n })
+      const countBy = {}
+      ;(nodes || []).forEach(n => { countBy[n.stage] = (countBy[n.stage] || 0) + 1 })
+
+      /* 一条连线的样子：从 a 的右边出去，进 b 的左边。
+         dx 取水平距离的一半（最少 40），近的时候也能看出弯，远的时候不抖。 */
+      const linkPath = (a, b) => {
+        const x1 = a.x + a.w, y1 = a.y + a.h / 2
+        const x2 = b.x, y2 = b.y + b.h / 2
+        const dx = Math.max(40, Math.abs(x2 - x1) * 0.45)
+        return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+      }
+
+      /* 生图卡片的内容：标题 / 提示词 / 参数 / 生成按钮 / 状态 */
+      const renderGen = (n) => {
+        const c = n.cfg || {}
+        const refs = (edges || []).filter(e => e.to === n.id).length
+        const st = genBusy[n.id] || ''
+        const busy = st.indexOf('生成中') === 0
+        return h('div', { className: 'yc-gen' },
+          h('div', { className: 'hd', style: { cursor: 'move' } },
+            h('b', null, '生图'),
+            h('span', null, c.model || '跟随设置'),
+            h('span', { className: 'sp' }),
+            h('span', { title: '连进来的参考图张数' }, refs + ' 参考')),
+          h('textarea', {
+            value: c.prompt || '',
+            placeholder: '写提示词。\n左边连进来的图会当参考图一起发。',
+            spellCheck: false,
+            onMouseDown: (e) => e.stopPropagation(),
+            onChange: (e) => updateGen(n.id, { prompt: e.target.value }),
+          }),
+          h('div', { className: 'ft', onMouseDown: (e) => e.stopPropagation() },
+            // 比例：选项在卡片上选，不写死在代码里。
+            // 传 'auto' 时由模型自己决定 —— 多角色横排用它最稳。
+            h('select', {
+              value: c.size || 'auto',
+              title: '输出比例（auto = 让模型按内容定）',
+              onMouseDown: (e) => e.stopPropagation(),
+              onChange: (e) => updateGen(n.id, { size: e.target.value }),
+            }, ['auto', '21:9', '16:9', '3:2', '4:3', '5:4', '1:1',
+                '4:5', '3:4', '2:3', '9:16'].map((r) =>
+                  h('option', { key: r, value: r }, r === 'auto' ? '自动' : r))),
+            h('select', {
+              value: c.resolution || '2K',
+              title: '分辨率档位（越高越清楚也越贵）',
+              onMouseDown: (e) => e.stopPropagation(),
+              onChange: (e) => updateGen(n.id, { resolution: e.target.value }),
+            }, ['1K', '2K', '4K'].map((r) =>
+                h('option', { key: r, value: r }, r))),
+            c.n > 1 ? h('span', null, `×${c.n}`) : null,
+            h('span', { className: 'sp' }),
+            h('button', {
+              disabled: busy,
+              onMouseDown: (e) => e.stopPropagation(),
+              onClick: (e) => { e.stopPropagation(); runGen(n) },
+            }, busy ? '生成中…' : '生成')),
+          st ? h('div', {
+            className: 'st' + (st.indexOf('失败') === 0 ? ' err' : ''),
+            title: st,
+          }, st) : null
+        )
+      }
+
+      return h('div', {
+        className: 'yc-root' + (emb ? ' emb' : '') + (altDown ? ' altmode' : ''),
+        onMouseDown: onDown,
+      },
+        h('div', {
+          className: 'yc-canvas', ref: canvasRef,
+          style: { cursor: spaceMode ? 'grab' : 'default' },
+          onDoubleClick: (e) => {
+            // 双击空白 = 适应画面；双击节点由节点自己处理
+            if (e.target.closest('.yc-node')) return
+            fit()
+          },
+          onContextMenu: (e) => { e.preventDefault(); e.stopPropagation() },
+
+          /* 刻意**不接** drop。
+             原因：DSH 自己在 document 上装了全页拖放。我一旦 preventDefault
+             并 stopPropagation，它的"文件或图片拖动到此处即可添加"遮罩就
+             收不到 drop/dragleave，会一直卡在屏幕上不消失（真的卡住过）。
+             拖拽这条路口本来就窄，改用「对话图片上的按钮」和「Ctrl+V」两个入口。 */
+        },
+          h('div', {
+            className: 'yc-stage',
+            style: { transform: `translate(${view.x}px,${view.y}px) scale(${view.z})` },
+          },
+            // 连线画在节点下面。pointer-events 只在描边上有，圈选不会被线挡住。
+            h('svg', { className: 'yc-links', width: 1, height: 1, key: 'links' },
+              (edges || []).map((e) => {
+                const a = byId[e.from], b = byId[e.to]
+                if (!a || !b) return null
+                const hot = sel.includes(e.from) || sel.includes(e.to)
+                return h('path', {
+                  key: e.id,
+                  d: linkPath(a, b),
+                  fill: 'none',
+                  stroke: hot ? '#4d9fff' : '#4a505a',
+                  strokeWidth: hot ? 2.2 : 1.6,
+                  strokeLinecap: 'round',
+                  onContextMenu: (ev) => {
+                    ev.preventDefault(); ev.stopPropagation(); dropEdge(e)
+                  },
+                }, h('title', null, '右键断开这条线'))
+              }),
+              // 正在拉的那根
+              linkRef.current && byId[linkRef.current.from] && linkTo
+                ? h('path', {
+                    key: 'linking',
+                    d: linkPath(byId[linkRef.current.from], {
+                      x: linkTo.x, y: linkTo.y, w: 0, h: 0,
+                    }),
+                    fill: 'none', stroke: '#4d9fff', strokeWidth: 2,
+                    strokeDasharray: '5 4',
+                  })
+                : null
+            ),
+            vis.map((n) => {
+              const isSel = sel.includes(n.id)
+              const st = STAGE_BY[n.stage] || { name: n.stage, color: '#666' }
+              const isGen = (n.kind || '') === 'gen'
+              return h('div', {
+                key: n.id,
+                className: 'yc-node' + (isSel ? ' sel' : '') + (isGen ? ' gen' : ''),
+                title: isGen ? '生图卡片（拖标题栏移动）' : '分组：' + st.name,
+                style: {
+                  left: n.x, top: n.y, width: n.w, height: n.h,
+                  cursor: spaceMode ? 'grab' : 'move',
+                  // 分组 = 边框颜色。零额外元素，不挡图不占空间。
+                  borderColor: st.color,
+                },
+                onMouseDown: (e) => startDrag(e, n),
+                onContextMenu: (e) => showMenu(e, n),
+                onDoubleClick: () => !isGen && openZoom(n),
+              },
+                // 生图卡片：整张就是界面，没有图片
+                isGen ? renderGen(n) : null,
+                // 卡片名（左上角、卡片外）。点一下就地编辑。
+                isGen ? null : h('div', {
+                  className: 'yc-name' + (n.name ? '' : ' empty'),
+                  title: n.name ? ('双击改名：' + n.name) : '双击给这张图起个名字',
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onDoubleClick: (e) => {
+                    e.stopPropagation()
+                    setEditing(n.id)
+                  },
+                },
+                  editing === n.id
+                    ? h('input', {
+                        autoFocus: true,
+                        defaultValue: n.name || '',
+                        placeholder: '名字…',
+                        maxLength: 60,
+                        onMouseDown: (e) => e.stopPropagation(),
+                        onKeyDown: (e) => {
+                          e.stopPropagation()
+                          if (e.key === 'Enter') renameNode(n.id, e.target.value)
+                          else if (e.key === 'Escape') setEditing(null)
+                        },
+                        onBlur: (e) => renameNode(n.id, e.target.value),
+                      })
+                    : (n.name || '+ 命名')),
+
+                // 判定点（卡片外右上角）。分组已经靠边框色了，这里只管判定。
+                (() => {
+                  const js = (n.archive && n.archive.judge && n.archive.judge.state) || ''
+                  if (!js || js === '候选') return null
+                  const jm = JUDGE_BY[js] || {}
+                  return h('div', {
+                    className: 'yc-judge',
+                    title: '判定：' + js
+                      + (n.archive.judge.why ? '（' + n.archive.judge.why + '）' : ''),
+                    style: { background: jm.color || '#888' },
+                  })
+                })(),
+                n.mock ? h('span', { className: 'mock' }, 'MOCK') : null,
+                srcs[n.path] ? h('img', {
+                  src: srcs[n.path],
+                  alt: '',
+                  title: '拖动 = 移动 · 左下角圆圈 = 发送到对话框',
+                }) : null,
+                // 底部预设名渐变条已去掉（会盖住图片底部，像一条深色阴影）。
+                // 预设名改由卡片左上角的 name 承担；没命名时悬停也能看到 title。
+                // 选中时右下角出改大小手柄
+                isSel ? h('div', {
+                  className: 'yc-resize',
+                  title: '拖动改大小（保持原图比例；Alt 关网格吸附）',
+                  onMouseDown: (e) => {
+                    e.stopPropagation()
+                    e.preventDefault()
+                    resize.current = {
+                      id: n.id, sx: e.clientX, sy: e.clientY,
+                      w0: n.w, h0: n.h,
+                      // 原图比例；拿不到就用当前比例（至少不会越拖越歪）
+                      aspect: n.aspect || (n.w / n.h) || 1,
+                    }
+                  },
+                }) : null,
+
+                // 端口：图片右边一个"出"，卡片左边一个"进"。
+                // 拖出去松手落在谁身上就连给谁 —— 这是「指着这张画那批」的入口。
+                isGen
+                  ? h('div', {
+                      className: 'yc-port in',
+                      title: '参考图从这里进（拖图片的圆点到这张卡片上）',
+                      onMouseDown: (e) => e.stopPropagation(),
+                    })
+                  : h('div', {
+                      className: 'yc-port out',
+                      title: '拖这个圆点到生图卡片上，它就会成为参考图',
+                      onMouseDown: (e) => startLink(e, n),
+                    }),
+
+                // 发送到对话框：点一下，图片就进附件栏。
+                !isGen && srcs[n.path] ? h('div', {
+                  className: 'yc-send' + (genBusy[n.id] ? ' busy' : ''),
+                  title: '发送到对话框（点了就出现在下面的附件栏，再自己按发送）',
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onClick: (e) => { e.stopPropagation(); sendToChat(n) },
+                }, genBusy[n.id] ? '…' : '⤴') : null
+              )
+            })
+          ),
+
+          // 智能参考线（屏幕坐标绘制，不受缩放影响粗细）
+          guides.map((g, i) => h('div', {
+            key: 'g' + i,
+            style: {
+              position: 'absolute', background: '#ff5fa2', pointerEvents: 'none',
+              zIndex: 6,
+              ...(g.v
+                ? { left: g.pos * view.z + view.x, top: 0, width: 1,
+                    height: '100%' }
+                : { top: g.pos * view.z + view.y, left: 0, height: 1,
+                    width: '100%' }),
+            },
+          })),
+
+          // 框选矩形
+          box ? h('div', {
+            style: {
+              position: 'absolute', pointerEvents: 'none', zIndex: 7,
+              left: box.x0, top: box.y0,
+              width: Math.abs(box.x1 - box.x0),
+              height: Math.abs(box.y1 - box.y0),
+              border: '1px solid #4d9fff',
+              background: 'rgba(77,159,255,.12)',
+            },
+          }) : null,
+          nodes === null && !err
+            ? h('div', { className: 'yc-hint' }, '载入中…',
+                h('br'),
+                emb ? null : h('span', { style: { fontSize: 11.5, opacity: .8 } },
+                  '（底部「✕ 返回对话」或按 Esc 可以退出）'))
+            : nodes && nodes.length === 0
+              ? h('div', { className: 'yc-hint' },
+                  '画布是空的', h('br'),
+                  h('span', { style: { fontSize: 11.5 } }, '先去生成几张图'),
+                  h('br'),
+                  emb ? null : h('span', { style: { fontSize: 11.5, opacity: .8 } },
+                    '（底部「✕ 返回对话」或按 Esc 可以退出）'))
+              : null
+        ),
+
+        // 控制条全部放在底部 —— 顶部被窗口标题栏占着，放上面会被挡住
+        h('div', { className: 'yc-tip' },
+          '拖空白框选 · 空格/中键平移 · 滚轮缩放 · 拖图移动 · Alt+拖复制'
+          + ' · ＋导入批量放图 / Ctrl+V 粘一张 · 图左下角 ⤴ = 发到对话框'
+          + ' · 双击看大图'),
+
+        toast ? h('div', { className: 'yc-toast' + (toast.bad ? ' bad' : '') },
+          toast.text) : null,
+
+        h('div', { className: 'yc-foot' },
+          h('div', { className: 'yc-grp' },
+            STAGES.map(s => h('span', {
+              key: s.id,
+              className: 'yc-chip' + (hidden.includes(s.id) ? ' off' : ''),
+              onClick: () => toggleStage(s.id),
+              title: hidden.includes(s.id)
+                ? `「${s.name}」已隐藏，点一下显示`
+                : `点一下隐藏「${s.name}」`,
+              style: hidden.includes(s.id) ? {} : {
+                background: s.color + '22', color: s.color, borderColor: s.color + '44',
+              },
+            }, `${s.name} ${countBy[s.id] || 0}`))),
+
+          h('button', {
+            className: 'yc-btn', title: '缩小（滚轮也行）',
+            onClick: () => setView(v => ({ ...v, z: Math.max(0.08, v.z / 1.2) })),
+          }, '−'),
+          h('span', { className: 'yc-zoom', title: '当前缩放' }, Math.round(view.z * 100) + '%'),
+          h('button', {
+            className: 'yc-btn', title: '放大（滚轮也行）',
+            onClick: () => setView(v => ({ ...v, z: Math.min(4, v.z * 1.2) })),
+          }, '＋'),
+
+          h('button', {
+            className: 'yc-btn', disabled: !canUndo,
+            title: '撤销 (Ctrl+Z)',
+            style: canUndo ? {} : { opacity: .35, cursor: 'default' },
+            onClick: () => canUndo && undo(),
+          }, '↶'),
+          h('button', {
+            className: 'yc-btn', disabled: !canRedo,
+            title: '重做 (Ctrl+Shift+Z)',
+            style: canRedo ? {} : { opacity: .35, cursor: 'default' },
+            onClick: () => canRedo && redo(),
+          }, '↷'),
+
+          h('button', {
+            className: 'yc-btn', title: '从素材库加图到画布',
+            onClick: () => setPickerOpen(true),
+          }, '＋ 素材'),
+
+          /* 批量导入本地图片。
+             这条路故意不走拖拽 —— 见 importFiles 上面那段注释。 */
+          h('button', {
+            className: 'yc-btn',
+            title: '从本地导入图片（可多选、可 Ctrl+A 全选；全屏下也能用）',
+            onClick: () => fileInputRef.current && fileInputRef.current.click(),
+          }, '⤒ 导入'),
+
+          h('input', {
+            type: 'file',
+            multiple: true,
+            accept: 'image/*',
+            ref: fileInputRef,
+            /* data-youhui 这个标记很重要：DSH 的「发送到对话框」是靠在页面里
+               找 input[type=file] 实现的，不排除掉会把我们的导入框认错。 */
+            'data-youhui': 'import',
+            style: { display: 'none' },
+            onChange: (e) => {
+              const fs = e.target.files
+              importFiles(fs)
+              e.target.value = ''    // 清空，允许再次选同一批
+            },
+          }),
+
+          h('button', {
+            className: 'yc-btn',
+            title: '放一张生图卡片：写提示词，把参考图连进来，然后生成',
+            onClick: () => addGenCard(),
+          }, '＋ 生图卡片'),
+
+          sel.length
+            ? h('button', {
+                className: 'yc-btn close',
+                title: `从画布移除选中的 ${sel.length} 个（不删素材图）`,
+                onClick: () => removeNodes(sel),
+              }, `✕ ${sel.length}`)
+            : null,
+
+          h('button', {
+            className: 'yc-btn', title: '把所有图缩放到一屏内（双击空白也行）',
+            onClick: fit,
+          }, '适应'),
+          h('button', {
+            className: 'yc-btn', title: '回到 100% 原始大小',
+            onClick: () => setView({ x: 60, y: 90, z: 1 }),
+          }, '100%'),
+
+          h('div', { className: 'yc-sep' }),
+
+          h('button', {
+            className: 'yc-btn',
+            title: dirty ? '有改动还没存，点一下立刻保存' : '已保存到 data/canvas.json',
+            onClick: () => save(),
+          }, dirty ? '保存*' : '已保存'),
+
+          emb
+            ? h('button', {
+                className: 'yc-btn primary',
+                title: '全屏打开画布（占满整个窗口）',
+                onClick: () => props.onFullscreen && props.onFullscreen(),
+              }, '⛶ 全屏')
+            : h('button', {
+                className: 'yc-btn close',
+                title: '回到对话界面（按 Esc 也行）',
+                onClick: onClose || (() => {}),
+              }, '✕ 返回对话')
+        ),
+
+        err ? h('div', { style: {
+          position: 'fixed', left: '50%', top: 70, transform: 'translateX(-50%)',
+          background: 'rgba(242,84,91,.12)', border: '1px solid rgba(242,84,91,.35)',
+          color: '#ff9ca1', padding: '9px 14px', borderRadius: 8, fontSize: 12, zIndex: 8,
+          maxWidth: '70vw',
+        } }, err) : null,
+
+        menu ? h('div', {
+          className: 'yc-menu',
+          style: {
+            left: Math.min(menu.x, window.innerWidth - 180),
+            top: Math.min(menu.y, window.innerHeight - 220),
+          },
+        },
+          h('div', { style: { fontSize: 10.5, color: '#5c626b', padding: '4px 11px 6px' } },
+            '移到哪一组？'),
+          STAGES.map(s => h('div', {
+            key: s.id,
+            className: 'it',
+            onClick: () => setStage(menu.node, s.id),
+          },
+            h('span', { className: 'd', style: { background: s.color } }),
+            h('span', null, s.name),
+            menu.node.stage === s.id
+              ? h('span', { style: { marginLeft: 'auto', fontSize: 10.5, color: '#5c626b' } }, '当前')
+              : null)),
+          h('div', { className: 'sep' }),
+          // 判定：选中多个就整批改
+          h('div', { style: { fontSize: 10.5, color: '#5c626b', padding: '4px 11px 6px' } },
+            sel.length > 1 ? `判定这 ${sel.length} 个` : '判定'),
+          JUDGE.map(j => h('div', {
+            key: j.id, className: 'it',
+            onClick: () => setJudge(sel.length > 1 ? sel : [menu.node.id], j.id),
+          },
+            h('span', { className: 'd', style: { background: j.color } }),
+            h('span', null, j.id),
+            (menu.node.archive || {}).judge
+              && (menu.node.archive || {}).judge.state === j.id
+              ? h('span', { style: { marginLeft: 'auto', fontSize: 10.5, color: '#5c626b' } }, '当前')
+              : null)),
+          h('div', { className: 'sep' }),
+          h('div', {
+            className: 'it',
+            onClick: () => openArchive(menu.node),
+          }, h('span', null, '看档案')),
+          h('div', {
+            className: 'it',
+            onClick: () => {
+              hideMenu()
+              openZoom(menu.node)
+            },
+          }, h('span', null, '看大图')),
+          h('div', {
+            className: 'it',
+            title: '复制一份放旁边。卡片会把连进来的参考图一起复制 —— 「再生成一版」用这个，别改原件',
+            onClick: () => cloneNodeAt(menu.node),
+          }, h('span', null, menu.node && menu.node.kind === 'gen'
+              ? '复制这张卡片（再开一版）' : '复制一份')),
+          h('div', {
+            className: 'it danger',
+            title: '从画布移除，素材图不会被删',
+            onClick: () => removeNodes(sel.length > 1 ? sel : [menu.node.id]),
+          }, h('span', null, sel.length > 1 ? `移除这 ${sel.length} 个` : '从画布移除'))
+        ) : null,
+
+        detail ? h(ArchivePanel, {
+          node: detail.node,
+          loading: detail.loading,
+          err: detail.err,
+          onClose: () => setDetail(null),
+          onJudge: (state) => {
+            setJudge([detail.node.id], state)
+            setDetail((d) => d ? {
+              ...d,
+              node: { ...d.node, archive: {
+                ...(d.node.archive || {}),
+                judge: { ...((d.node.archive || {}).judge || {}), state, by: 'user' },
+              } },
+            } : d)
+          },
+        }) : null,
+
+        pickerOpen ? h('div', { className: 'yc-pick' },
+          h('div', { className: 'box' },
+            h('div', { className: 'hd' },
+              h('b', null, '从素材库加图'),
+              h('span', { style: { fontSize: 11, color: '#6b727b' } },
+                pickerAssets ? `${pickerAssets.length} 张` : '读取中…'),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                className: 'yc-btn', onClick: () => setPickerOpen(false),
+              }, '关闭')),
+            h('div', { className: 'bd' },
+              pickerAssets === null
+                ? h('div', { className: 'yc-load' }, '读取中…')
+                : pickerAssets.map((a) => h('div', {
+                    key: a.id, className: 'it', title: a.name || a.id,
+                    onClick: () => addAsset(a),
+                  },
+                    h('img', { src: fileUrl(a.file), alt: '', loading: 'lazy' }),
+                    h('div', { className: 'nm' }, esc(a.name || a.id))))))) : null,
+
+        zoom ? h('div', {
+          className: 'yc-zoomimg',
+          onClick: () => setZoom(null),
+          // 滚轮缩放：必须手动挂 passive:false，React 的 onWheel 拦不住默认行为
+          ref: (el) => {
+            if (!el || el.__wheelBound) return
+            el.__wheelBound = true
+            el.addEventListener('wheel', (e) => {
+              e.preventDefault()
+              const step = e.deltaY > 0 ? 0.88 : 1.12
+              setZoom((cur) => cur
+                ? { ...cur, z: Math.min(12, Math.max(0.3, cur.z * step)) }
+                : cur)
+            }, { passive: false })
+          },
+        },
+          h('img', {
+            src: zoom.src,
+            style: { transform: `scale(${zoom.z})` },
+            // 点图片本身不关闭（放大后想细看，误点一下别给我关掉）
+            onClick: (e) => e.stopPropagation(),
+          }),
+          h('div', { className: 'hint' },
+            `${Math.round(zoom.z * 100)}%　滚轮缩放 · 点空白关闭 · Esc 退出`)
+        ) : null
+      )
+    }
+
+    return Canvas
+    }
+
+    /* ---------- 常驻入口按钮（输入框旁） ---------- */
+    // 右侧栏标签页被关掉后，用户就找不回来了。这个按钮永远在，点一下就重开。
+    function DockButton(props) {
+      ensureCss()
+      const [hover, setHover] = useState(false)
+      return h('button', {
+        type: 'button',
+        title: '打开游绘：画布 / 风格码',
+        onClick: () => props.onOpen(),
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        style: {
+          font: 'inherit',
+          fontSize: 12,
+          fontWeight: 500,
+          cursor: 'pointer',
+          padding: '5px 12px',
+          borderRadius: 9,
+          border: '1px solid ' + (hover ? '#6fb0ff' : 'rgba(109,176,255,.45)'),
+          background: hover ? 'rgba(77,159,255,.28)' : 'rgba(77,159,255,.14)',
+          color: hover ? '#cfe4ff' : '#9cc8ff',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          lineHeight: 1.4,
+          transition: 'background .12s, border-color .12s, color .12s',
+          whiteSpace: 'nowrap',
+        },
+      }, h('span', { style: { fontSize: 13 } }, '🎨'), '游绘')
+    }
+
+    /* ---------- 错误边界 ----------
+       教训：Canvas 引用了一个作用域外变量，React 抛错，整个面板变空白，
+       用户只看到"没有显示任何东西"。有边界至少能看见错误。 */
+    class Boundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { err: null }
+      }
+      static getDerivedStateFromError(err) {
+        return { err: err }
+      }
+      componentDidCatch(err) {
+        try { console.error('[游绘]', err) } catch {}
+      }
+      render() {
+        if (this.state.err) {
+          return h('div', {
+            style: {
+              padding: '14px 16px', margin: 8, borderRadius: 8, fontSize: 11.5,
+              lineHeight: 1.7, wordBreak: 'break-word',
+              background: 'rgba(242,84,91,.1)',
+              border: '1px solid rgba(242,84,91,.32)',
+              color: '#ff9ca1', fontFamily: 'ui-monospace,monospace',
+            },
+          },
+            h('div', { style: { fontWeight: 600, marginBottom: 6, fontFamily: 'inherit' } },
+              '游绘渲染出错'),
+            h('div', null, String(this.state.err && this.state.err.message || this.state.err)),
+            h('div', { style: { marginTop: 10, display: 'flex', gap: 8, alignItems: 'center' } },
+              h('button', {
+                type: 'button',
+                onClick: () => { try { globalThis.location.reload() } catch {} },
+                style: {
+                  font: 'inherit', fontFamily: 'inherit', fontSize: 11.5, cursor: 'pointer',
+                  padding: '4px 11px', borderRadius: 7,
+                  border: '1px solid rgba(242,84,91,.45)',
+                  background: 'rgba(242,84,91,.16)', color: '#ffb3b7',
+                },
+              }, '重新加载页面'),
+              h('span', { style: { opacity: .7, fontFamily: 'inherit' } },
+                '或者按 Ctrl+R')))
+        }
+        return this.props.children
+      }
+    }
+
+    /* ══════════════════════════════════════════════════════════
+       工作室 —— 首页（项目）/ 画布 / 设置
+       ══════════════════════════════════════════════════════════
+       为什么全用内联 style 而不用 class：
+       DSH 里多个插件用 `容器 button{...}` 这种高特异性选择器做按钮重置，
+       写在 document.head 里的 `.my-btn{...}`（特异性 0,1,0）会被压掉，
+       结果按钮显示成浏览器默认样子。内联 style 优先级最高，绕开这个坑。
+       hover 用 onMouseEnter/Leave + state 实现。
+    */
+
+    /* 设计 token —— 改这里就能整体换风格 */
+    const T = {
+      fg: 'var(--dsw-alias-label-primary,#e8e9ec)',
+      fg2: 'var(--dsw-alias-label-secondary,#8b8f96)',
+      fg3: 'var(--dsw-alias-label-tertiary,#6b727b)',
+      line: 'rgba(255,255,255,.09)',
+      line2: 'rgba(255,255,255,.14)',
+      card: 'rgba(255,255,255,.028)',
+      cardHover: 'rgba(255,255,255,.055)',
+      accent: '#4d9fff',
+      accentSoft: 'rgba(77,159,255,.14)',
+      accentBg: 'rgba(77,159,255,.5)',
+      danger: '#f2545b',
+      ok: '#3ddc97',
+      warn: '#f5a524',
+      r: 10,
+      r2: 7,
+    }
+
+    /* 按钮：三种形态 */
+    function Btn(props) {
+      const [hover, setHover] = useState(false)
+      const kind = props.kind || 'ghost'
+      const size = props.size || 'md'
+      const base = {
+        font: 'inherit',
+        fontSize: size === 'sm' ? 11 : 12,
+        lineHeight: 1.5,
+        cursor: props.disabled ? 'default' : 'pointer',
+        borderRadius: T.r2,
+        padding: size === 'sm' ? '3px 9px' : '5px 13px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 5,
+        whiteSpace: 'nowrap',
+        opacity: props.disabled ? 0.45 : 1,
+        transition: 'background .12s, border-color .12s, color .12s',
+        flex: props.grow ? '1' : undefined,
+        width: props.block ? '100%' : undefined,
+      }
+      const skin =
+        kind === 'primary'
+          ? {
+              border: '1px solid ' + (hover && !props.disabled ? '#6fb0ff' : T.accent),
+              background: hover && !props.disabled ? '#5aa8ff' : T.accent,
+              color: '#fff',
+              fontWeight: 500,
+            }
+          : kind === 'danger'
+            ? {
+                border: '1px solid ' + (hover ? 'rgba(242,84,91,.55)' : 'rgba(242,84,91,.32)'),
+                background: hover ? 'rgba(242,84,91,.22)' : 'rgba(242,84,91,.1)',
+                color: '#ff9ca1',
+              }
+            : kind === 'dashed'
+              ? {
+                  border: '1px dashed ' + (hover && !props.disabled ? '#6fb0ff' : 'rgba(109,176,255,.45)'),
+                  background: hover && !props.disabled ? 'rgba(77,159,255,.18)' : 'rgba(77,159,255,.07)',
+                  color: '#9cc8ff',
+                }
+              : {
+                  border: '1px solid ' + (hover ? T.line2 : T.line),
+                  background: hover ? T.cardHover : 'transparent',
+                  color: hover ? T.fg : T.fg2,
+                }
+      return h('button', {
+        type: 'button',
+        title: props.title,
+        disabled: props.disabled,
+        onClick: props.disabled ? undefined : props.onClick,
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        style: { ...base, ...skin, ...(props.style || {}) },
+      }, props.children)
+    }
+
+    /* 小标签 */
+    function Tag({ children, tone, style }) {
+      const tones = {
+        accent: { bg: 'rgba(77,159,255,.16)', fg: '#9cc8ff' },
+        ok: { bg: 'rgba(61,220,151,.14)', fg: '#6fe3b8' },
+        warn: { bg: 'rgba(245,165,36,.15)', fg: '#f5c66a' },
+        danger: { bg: 'rgba(242,84,91,.15)', fg: '#ff9ca1' },
+        plain: { bg: 'rgba(255,255,255,.07)', fg: T.fg2 },
+      }
+      const t = tones[tone] || tones.plain
+      return h('span', {
+        style: {
+          fontSize: 10, lineHeight: 1.6, padding: '1px 7px', borderRadius: 9,
+          background: t.bg, color: t.fg, whiteSpace: 'nowrap', flex: '0 0 auto',
+          ...(style || {}),
+        },
+      }, children)
+    }
+
+    /* 章节标题 */
+    function Sect({ children, right }) {
+      return h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 8,
+          margin: '16px 2px 8px', fontSize: 10.5, letterSpacing: '.06em',
+          color: T.fg3, textTransform: 'uppercase',
+        },
+      }, h('span', null, children), h('span', { style: { flex: 1 } }), right || null)
+    }
+
+    /* 空状态 */
+    function Empty({ title, hint, action }) {
+      return h('div', {
+        style: {
+          padding: '34px 18px', textAlign: 'center', borderRadius: T.r,
+          border: '1px dashed ' + T.line1_(), color: T.fg3,
+        },
+      },
+        h('div', { style: { fontSize: 12.5, marginBottom: 5, color: T.fg2 } }, title),
+        hint ? h('div', { style: { fontSize: 11, lineHeight: 1.8 } }, hint) : null,
+        action ? h('div', { style: { marginTop: 12 } }, action) : null)
+    }
+    T.line1_ = () => T.line
+
+    /* ---------------- 工作室 ---------------- */
+    function Studio(props) {
+      ensureCss()
+      const rpc = props.rpc
+      const Canvas = props.Canvas
+
+      const [view, setView] = useState('home')     // home | canvas | settings
+      const [pid, setPid] = useState('')
+      const [projects, setProjects] = useState(null)
+      const [err, setErr] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [reloadKey, setReloadKey] = useState(0)
+
+      const rootRef = useRef(null)
+      const [inertBlocked, setInertBlocked] = useState(false)
+      useEffect(() => {
+        const el = rootRef.current
+        if (!el || typeof el.closest !== 'function') return
+        const check = () => setInertBlocked(!!el.closest('[inert]'))
+        check()
+        const t = setTimeout(check, 600)
+        return () => clearTimeout(t)
+      }, [])
+
+      const loadProjects = useCallback(async () => {
+        setErr('')
+        try {
+          const d = await call(rpc, 'projects', {})
+          if (!d?.ok) throw new Error(d?.error || '读不到项目')
+          setProjects(d.projects || [])
+        } catch (e) {
+          setErr(String(e?.message || e))
+          setProjects([])
+        }
+      }, [rpc])
+
+      useEffect(() => { loadProjects() }, [loadProjects])
+
+      /* 记录"当前打开的项目"，供右键菜单「发送到游绘画布」使用。
+         为什么只同步一个变量：右键菜单在 apply 层注册，
+         拿不到 Studio 内部 state，用这个变量做桥。 */
+      useEffect(() => { CURRENT_PID = pid }, [pid])
+
+      /* 封面：必须走 RPC 读字节。
+         相对路径在 DSH 页面里会解析到 DSH 自己的静态根，取不到项目里的图（404）。 */
+      const [covers, setCovers] = useState({})
+      useEffect(() => {
+        if (!projects || !projects.length || !rpc) return
+        let alive = true
+        ;(async () => {
+          const next = { ...covers }
+          for (const p of projects) {
+            for (const f of (p.covers || []).slice(0, 4)) {
+              if (next[f]) continue
+              try {
+                const v = await call(rpc, 'image', { path: f })
+                if (!alive) return
+                if (v?.dataBase64) {
+                  next[f] = `data:${v.mediaType || 'image/png'};base64,${v.dataBase64}`
+                }
+              } catch { /* 单张失败跳过 */ }
+            }
+          }
+          if (alive) setCovers(next)
+        })()
+        return () => { alive = false }
+      }, [projects])
+
+      const newProject = async () => {
+        const name = (globalThis.prompt && globalThis.prompt('新项目叫什么？', '新项目')) || ''
+        if (!name.trim()) return
+        setBusy(true)
+        setErr('')
+        try {
+          const d = await call(rpc, 'projectNew', { name: name.trim() })
+          if (!d?.ok) throw new Error(d?.error || '建不了')
+          await loadProjects()
+          setPid(d.project.id)
+          setView('canvas')
+        } catch (e) { setErr(String(e?.message || e)) }
+        finally { setBusy(false) }
+      }
+
+      const delProject = async (p) => {
+        const ok = globalThis.confirm
+          ? globalThis.confirm(`把项目「${p.name}」移到回收站？\n（可以再找回；素材图不动）`)
+          : false
+        if (!ok) return
+        try {
+          await call(rpc, 'projectDelete', { pid: p.id })
+          await loadProjects()
+        } catch (e) { setErr(String(e?.message || e)) }
+      }
+
+      /* ---------- 画布 ---------- */
+      if (view === 'canvas' && pid) {
+        const cur = (projects || []).find((p) => p.id === pid)
+        return h(Boundary, null,
+          h('div', { className: 'yh-wrap', ref: rootRef },
+            h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '9px 11px',
+                borderBottom: '1px solid ' + T.line, flex: '0 0 auto',
+              },
+            },
+              h(Btn, { kind: 'ghost', size: 'sm', onClick: () => { setView('home'); loadProjects() } },
+                '‹ 项目'),
+              h('span', {
+                style: { fontSize: 12, fontWeight: 600, color: T.fg,
+                         whiteSpace: 'nowrap', overflow: 'hidden',
+                         textOverflow: 'ellipsis', minWidth: 0 },
+              }, esc(cur ? cur.name : '画布')),
+              h('span', { style: { flex: 1 } }),
+              h(Btn, {
+                kind: 'ghost', size: 'sm', title: '重新读取这个项目',
+                onClick: () => setReloadKey((k) => k + 1),
+              }, '↻')),
+            h('div', { className: 'yh-body nopad' },
+              h(Canvas, {
+                mode: 'panel', rpc, pid, reloadKey,
+                onFullscreen: () => props.onOpenCanvas && props.onOpenCanvas(pid),
+              }))))
+      }
+
+      /* ---------- 回收站 ---------- */
+      if (view === 'trash') {
+        return h(Boundary, null, h(TrashView, {
+          rpc, rootRef,
+          onBack: () => { setView('home'); loadProjects() },
+          onRestored: () => loadProjects(),
+        }))
+      }
+
+      /* ---------- 设置 ---------- */
+      if (view === 'settings') {
+        return h(Boundary, null,
+          h(SettingsView, {
+            rpc, rootRef,
+            onBack: () => { setView('home'); loadProjects() },
+          }))
+      }
+
+      /* ---------- 首页 ---------- */
+      return h(Boundary, null,
+        h('div', { className: 'yh-wrap', ref: rootRef },
+          // 顶栏
+          h('div', {
+            style: {
+              display: 'flex', alignItems: 'center', gap: 8, padding: '10px 11px 9px',
+              borderBottom: '1px solid ' + T.line, flex: '0 0 auto',
+            },
+          },
+            h('span', { style: { fontSize: 13, fontWeight: 600, color: T.fg } }, '工作室'),
+            h(Tag, { tone: 'plain' },
+              projects ? `${projects.length} 个项目` : '读取中'),
+            h('span', { style: { flex: 1 } }),
+            h(Btn, {
+              kind: 'ghost', size: 'sm', title: '删掉的项目可以在这里找回',
+              onClick: () => setView('trash'),
+            }, '🗑'),
+            h(Btn, {
+              kind: 'ghost', size: 'sm', title: '生图 API / 模型 / key',
+              onClick: () => setView('settings'),
+            }, '⚙ 设置')),
+
+          inertBlocked ? h(InertNote) : null,
+          err ? h('div', {
+            style: {
+              margin: '8px 11px 0', padding: '8px 11px', borderRadius: T.r2,
+              fontSize: 11.5, lineHeight: 1.7, wordBreak: 'break-word',
+              background: 'rgba(242,84,91,.1)',
+              border: '1px solid rgba(242,84,91,.32)', color: '#ff9ca1',
+            },
+          }, err) : null,
+
+          h('div', { style: { flex: 1, overflow: 'auto', padding: '11px' } },
+            h(Btn, {
+              kind: 'dashed', block: true, disabled: busy,
+              onClick: newProject,
+              style: { padding: '11px', fontSize: 12.5, marginBottom: 12 },
+            }, busy ? '正在新建…' : '＋ 新建项目'),
+
+            projects === null
+              ? h('div', { style: { padding: 30, textAlign: 'center', fontSize: 12, color: T.fg3 } }, '读取中…')
+              : projects.length === 0
+                ? h(Empty, {
+                    title: '还没有项目',
+                    hint: '一个项目 = 一套画布 + 一组图\n点上面的「＋ 新建项目」开始',
+                  })
+                : projects.map((p) => h(ProjectCard, {
+                    key: p.id, p, covers,
+                    onOpen: () => { setPid(p.id); setView('canvas') },
+                    onDelete: () => delProject(p),
+                  })))))
+    }
+
+    /* ---------------- 项目卡片 ---------------- */
+    function ProjectCard({ p, covers, onOpen, onDelete }) {
+      const [hover, setHover] = useState(false)
+      const imgs = (p.covers || []).map((f) => covers[f]).filter(Boolean)
+      const counts = p.counts || {}
+      const total = Object.values(counts).reduce((a, b) => a + (b || 0), 0) || p.nodeCount || 0
+
+      return h('div', {
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        style: {
+          marginBottom: 10, borderRadius: T.r, overflow: 'hidden',
+          border: '1px solid ' + (hover ? 'rgba(77,159,255,.42)' : T.line),
+          background: hover ? T.cardHover : T.card,
+          transition: 'border-color .14s, background .14s',
+        },
+      },
+        // 封面
+        h('div', {
+          onClick: onOpen,
+          style: {
+            height: 76, display: 'flex', gap: 2, cursor: 'pointer',
+            background: 'linear-gradient(135deg,#0e1013,#15181d)',
+            overflow: 'hidden', position: 'relative',
+          },
+        },
+          imgs.length
+            ? imgs.slice(0, 4).map((src, i) => h('img', {
+                key: i, src, alt: '',
+                style: { flex: 1, minWidth: 0, height: '100%', objectFit: 'cover', display: 'block' },
+              }))
+            : h('div', {
+                style: {
+                  flex: 1, display: 'grid', placeItems: 'center',
+                  fontSize: 11, color: '#3d434b',
+                },
+              }, '空画布'),
+          // 张数角标
+          h('span', {
+            style: {
+              position: 'absolute', right: 6, bottom: 5, fontSize: 9.5,
+              padding: '1px 6px', borderRadius: 9, background: 'rgba(0,0,0,.62)',
+              color: '#c9ced6', backdropFilter: 'blur(2px)',
+            },
+          }, `${total} 张`)),
+
+        // 信息 + 操作
+        h('div', { style: { padding: '8px 10px 9px' } },
+          h('div', {
+            style: {
+              fontSize: 12.5, fontWeight: 600, color: T.fg,
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            },
+          }, esc(p.name)),
+          h('div', {
+            style: {
+              display: 'flex', alignItems: 'center', gap: 6, marginTop: 4,
+              fontSize: 10.5, color: T.fg3,
+            },
+          },
+            h('span', null, p.updated || ''),
+            h('span', { style: { flex: 1 } }),
+            ['draft', 'refine', 'done'].map((k) => counts[k]
+              ? h(Tag, {
+                  key: k,
+                  tone: k === 'done' ? 'ok' : k === 'refine' ? 'accent' : 'warn',
+                }, `${k === 'draft' ? '草图' : k === 'refine' ? '待优化' : '完成'} ${counts[k]}`)
+              : null)),
+          h('div', { style: { display: 'flex', gap: 6, marginTop: 8 } },
+            h(Btn, { kind: 'primary', size: 'sm', grow: true, onClick: onOpen }, '打开'),
+            h(Btn, {
+              kind: 'danger', size: 'sm', title: '删除项目（不删素材图）',
+              onClick: onDelete,
+            }, '删除'))))
+    }
+
+    /* ---------------- 回收站 ---------------- */
+    function TrashView(props) {
+      ensureCss()
+      const rpc = props.rpc
+      const [items, setItems] = useState(null)
+      const [err, setErr] = useState('')
+      const [busy, setBusy] = useState('')
+
+      const load = useCallback(async () => {
+        setErr('')
+        try {
+          const d = await call(rpc, 'projectTrash', {})
+          if (!d?.ok) throw new Error(d?.error || '读不到回收站')
+          setItems(d.trash || [])
+        } catch (e) { setErr(String(e?.message || e)); setItems([]) }
+      }, [rpc])
+
+      useEffect(() => { load() }, [load])
+
+      const restore = async (it) => {
+        setBusy(it.name)
+        setErr('')
+        try {
+          const d = await call(rpc, 'projectRestore', { name: it.name })
+          if (!d?.ok) throw new Error(d?.error || '恢复失败')
+          await load()
+          props.onRestored && props.onRestored()
+        } catch (e) { setErr(String(e?.message || e)) }
+        finally { setBusy('') }
+      }
+
+      return h(Boundary, null,
+        h('div', { className: 'yh-wrap', ref: props.rootRef },
+          h('div', {
+            style: {
+              display: 'flex', alignItems: 'center', gap: 8, padding: '10px 11px 9px',
+              borderBottom: '1px solid ' + T.line, flex: '0 0 auto',
+            },
+          },
+            h(Btn, { kind: 'ghost', size: 'sm', onClick: props.onBack }, '‹ 项目'),
+            h('span', { style: { fontSize: 13, fontWeight: 600, color: T.fg } }, '回收站'),
+            h(Tag, { tone: 'plain' }, items ? `${items.length} 个` : '—'),
+            h('span', { style: { flex: 1 } }),
+            h(Btn, { kind: 'ghost', size: 'sm', onClick: load }, '↻')),
+
+          err ? h('div', {
+            style: {
+              margin: '8px 11px 0', padding: '8px 11px', borderRadius: T.r2,
+              fontSize: 11.5, background: 'rgba(242,84,91,.1)',
+              border: '1px solid rgba(242,84,91,.32)', color: '#ff9ca1',
+            },
+          }, err) : null,
+
+          h('div', { style: { flex: 1, overflow: 'auto', padding: '11px' } },
+            h('div', {
+              style: { fontSize: 10.5, color: T.fg3, lineHeight: 1.8, marginBottom: 10 },
+            }, '删掉的项目会留在这里，不会真的消失。恢复后会回到项目列表。'),
+
+            items === null
+              ? h('div', { style: { padding: 30, textAlign: 'center', fontSize: 12, color: T.fg3 } }, '读取中…')
+              : items.length === 0
+                ? h(Empty, { title: '回收站是空的', hint: '删掉的项目会出现在这里' })
+                : items.map((it) => h('div', {
+                    key: it.name,
+                    style: {
+                      display: 'flex', alignItems: 'center', gap: 9,
+                      padding: '9px 11px', marginBottom: 8, borderRadius: T.r,
+                      border: '1px solid ' + T.line, background: T.card,
+                    },
+                  },
+                    h('div', { style: { flex: 1, minWidth: 0 } },
+                      h('div', {
+                        style: {
+                          fontSize: 12, fontWeight: 600, color: T.fg,
+                          whiteSpace: 'nowrap', overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        },
+                      }, esc(it.projectName)),
+                      h('div', {
+                        style: { fontSize: 10.5, color: T.fg3, marginTop: 2 },
+                      }, `${it.nodeCount} 个东西 · 删于 ${it.deletedAt}`)),
+                    h(Btn, {
+                      kind: 'primary', size: 'sm', disabled: busy === it.name,
+                      onClick: () => restore(it),
+                    }, busy === it.name ? '恢复中…' : '恢复'))))))
+    }
+
+    /* inert 提示 */
+    function InertNote() {
+      return h('div', {
+        style: {
+          margin: '8px 11px 0', padding: '9px 11px', borderRadius: T.r2,
+          fontSize: 11.5, lineHeight: 1.7,
+          background: 'rgba(245,165,36,.1)',
+          border: '1px solid rgba(245,165,36,.32)', color: '#f5c66a',
+        },
+      },
+        '面板现在点不动：窗口太窄，DSH 把右侧栏设成了不可交互。',
+        h('br'),
+        '把窗口拉宽到 768px 以上，或用输入框旁的「🎨 游绘」开全屏。')
+    }
+
+    /* 图片路径 → 相对 URL（画布内部由 RPC 读字节，这里只给 picker 兜底用） */
+    function fileUrl(p) {
+      if (!p) return ''
+      return String(p).replace(/^\/+/, '')
+    }
+
+    /* ---------------- 设置 ---------------- */
+    /* ══════════════════════════════════════════════════════
+       设置 —— 左侧分类菜单 + 右侧卡片
+       ══════════════════════════════════════════════════════
+       参考了别人做的模型站点管理界面：左边分类导航，右边卡片网格。
+       容器窄（DSH 右侧栏 ~400px）时菜单变横向分类条，宽的时候才竖排。
+    */
+    function SettingsView(props) {
+      ensureCss()
+      const rpc = props.rpc
+
+      const [c, setC] = useState(null)
+      const [err, setErr] = useState('')
+      const [saving, setSaving] = useState('')
+      const [draft, setDraft] = useState({})
+      const [models, setModels] = useState({})     // pid -> {list, source, error, loading}
+      const [mock, setMock] = useState(true)
+      const [cat, setCat] = useState('overview')    // overview|image|chat|advanced
+      const [selPid, setSelPid] = useState('')      // 正在编辑的供应商
+      const [wide, setWide] = useState(false)       // 容器够宽 → 左侧竖菜单
+
+      const wrapRef = useRef(null)
+      useEffect(() => {
+        const el = wrapRef.current
+        if (!el || typeof el.getBoundingClientRect !== 'function') return
+        const measure = () => {
+          try { setWide((el.getBoundingClientRect().width || 0) >= 500) } catch {}
+        }
+        measure()
+        if (typeof ResizeObserver === 'function') {
+          const ro = new ResizeObserver(measure)
+          ro.observe(el)
+          return () => ro.disconnect()
+        }
+        globalThis.addEventListener && globalThis.addEventListener('resize', measure)
+        return () => {
+          globalThis.removeEventListener && globalThis.removeEventListener('resize', measure)
+        }
+      }, [])
+
+      const load = useCallback(async () => {
+        setErr('')
+        try {
+          const d = await call(rpc, 'config', {})
+          if (!d?.ok) throw new Error(d?.error || '读不到配置')
+          setC(d.config)
+          setMock(!!d.config.mock)
+        } catch (e) { setErr(String(e?.message || e)) }
+      }, [rpc])
+
+      useEffect(() => { load() }, [load])
+
+      const setField = (pid, field, v) =>
+        setDraft((d) => ({ ...d, [pid]: { ...(d[pid] || {}), [field]: v } }))
+
+      const pick = async (pid) => {
+        setErr('')
+        try {
+          const d = await call(rpc, 'configSave', { active: pid })
+          if (!d?.ok) throw new Error(d?.error || '切换失败')
+          setC(d.config)
+        } catch (e) { setErr(String(e?.message || e)) }
+      }
+
+      const saveProvider = async (pid) => {
+        const d0 = draft[pid] || {}
+        const body = { provider: pid }
+        if (d0.model !== undefined) body.model = d0.model
+        if (d0.key) body.key = d0.key
+        if (d0.base) body.base = d0.base
+        if (!body.model && !body.key && !body.base) { setErr('没有要保存的改动'); return }
+        setSaving(pid); setErr('')
+        try {
+          const d = await call(rpc, 'configSave', body)
+          if (!d?.ok) throw new Error(d?.error || '保存失败')
+          setC(d.config)
+          setDraft((x) => ({ ...x, [pid]: {} }))
+        } catch (e) { setErr(String(e?.message || e)) }
+        finally { setSaving('') }
+      }
+
+      /* 拉这个供应商的模型列表。拉不到不报错 —— 后端会退回「已知列表」，
+         所以拿到的可能是内置清单而不是真的从 API 拉的，source 字段说明了。 */
+      const pullModels = async (pid) => {
+        setModels((m) => ({ ...m, [pid]: { list: [], loading: true } }))
+        try {
+          const d = await call(rpc, 'fetchModels', { pid })
+          setModels((m) => ({
+            ...m,
+            [pid]: {
+              list: (d && d.models) || [],
+              source: (d && d.source) || 'none',
+              error: (d && d.error) || '',
+              loading: false,
+            },
+          }))
+        } catch (e) {
+          setModels((m) => ({
+            ...m, [pid]: { list: [], loading: false, error: String(e?.message || e) },
+          }))
+        }
+      }
+
+      const clearKey = async (pid) => {
+        const ok = globalThis.confirm ? globalThis.confirm('清掉「' + pid + '」已保存的 key？') : false
+        if (!ok) return
+        try {
+          const d = await call(rpc, 'configSave', { provider: pid, clear_key: true })
+          setC(d.config)
+        } catch (e) { setErr(String(e?.message || e)) }
+      }
+
+      const toggleMock = async () => {
+        const next = !mock
+        setMock(next); setErr('')
+        try { await call(rpc, 'setMock', { on: next }) }
+        catch (e) { setErr(String(e?.message || e)); setMock(!next) }
+      }
+
+      /* ---- 数据整理 ---- */
+      const reg = (c && c.registry) || {}
+      const provs = c ? Object.keys(c.providers || {}) : []
+      const cfgd = provs.filter((p) => (c.providers[p] || {}).key_set).length
+      const llmOn = !!(c && c.llm && c.llm.key_set)
+
+      const MENU = [
+        { id: 'overview', label: '概览' },
+        { id: 'image', label: '生图供应商', n: provs.length },
+        { id: 'chat', label: '对话模型', n: 1 },
+        { id: 'advanced', label: '高级' },
+      ]
+
+      const goCat = (id) => { setCat(id); setErr('') }
+      const openProvider = (pid) => { setCat('image'); setSelPid(pid); setErr('') }
+
+      /* ---- 小部件 ---- */
+      const dot = (on, extra) => h('span', {
+        style: {
+          width: 7, height: 7, borderRadius: '50%', flex: '0 0 auto',
+          background: on ? T.ok : '#4a5058', ...(extra || {}),
+        },
+      })
+
+      /* 可变参数 —— 之前只接一个 children，卡片里的「模型名」和「key 状态标签」
+         两行被静默丢掉，卡片只剩标题。 */
+      const card = (key, on, onClick, ...kids) => h('div', {
+        key, onClick,
+        style: {
+          padding: '10px 11px', borderRadius: T.r, cursor: onClick ? 'pointer' : 'default',
+          border: '1px solid ' + (on ? 'rgba(77,159,255,.5)' : T.line),
+          background: on ? 'rgba(77,159,255,.07)' : T.card,
+          transition: 'border-color .12s, background .12s',
+        },
+      }, ...kids)
+
+      const field = (pid, f, p) => h('div', {
+        key: f.k,
+        style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 },
+      },
+        h('label', {
+          style: { fontSize: 10.5, color: T.fg3, width: 32, flex: '0 0 auto' },
+        }, f.label),
+        h('input', {
+          type: f.type,
+          value: (draft[pid] || {})[f.k] !== undefined ? draft[pid][f.k] : (p[f.k] || ''),
+          placeholder: f.ph,
+          onChange: (e) => setField(pid, f.k, e.target.value),
+          style: {
+            flex: 1, minWidth: 0, font: 'inherit', fontSize: 11.5,
+            padding: '5px 8px', borderRadius: 6,
+            border: '1px solid ' + T.line2,
+            background: 'rgba(0,0,0,.3)', color: T.fg, outline: 'none',
+          },
+        }))
+
+      /* ---- 供应商卡片 ---- */
+      const provCard = (pid) => {
+        const p = (c.providers || {})[pid] || {}
+        const r = reg[pid] || {}
+        const active = c.active === pid
+        return card('c-' + pid, active, () => openProvider(pid),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+            dot(!!p.key_set),
+            h('span', {
+              style: {
+                fontSize: 11.5, fontWeight: 600, color: T.fg, flex: 1, minWidth: 0,
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              },
+            }, esc(r.label || pid))),
+          h('div', {
+            title: p.model || '未选模型',
+            style: {
+              fontSize: 10, color: T.fg2, marginTop: 4, lineHeight: 1.5,
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            },
+          }, p.model || '未选模型'),
+          h('div', { style: { display: 'flex', gap: 4, marginTop: 6, flexWrap: 'wrap' } },
+            active ? h(Tag, { tone: 'accent' }, '使用中') : null,
+            p.key_set ? h(Tag, { tone: 'ok' }, '有 key') : h(Tag, { tone: 'warn' }, '缺 key')))
+      }
+
+      /* ---- 详情编辑 ---- */
+      const detail = (pid) => {
+        const p = (c.providers || {})[pid] || {}
+        const r = reg[pid] || {}
+        const active = c.active === pid
+        const FIELDS = [
+          { k: 'model', label: '模型', ph: '例如 midjourney / gpt-image-1', type: 'text' },
+          { k: 'key', label: 'key', ph: p.key_set ? '已配置（留空不改）' : '还没配', type: 'password' },
+          { k: 'base', label: '地址', ph: '留空用默认', type: 'text' },
+        ]
+        return h('div', {
+          key: 'd-' + pid,
+          style: {
+            marginTop: 10, padding: '11px 12px', borderRadius: T.r,
+            border: '1px solid rgba(77,159,255,.28)',
+            background: 'rgba(77,159,255,.04)',
+          },
+        },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 9 } },
+            dot(!!p.key_set),
+            h('span', { style: { fontSize: 12, fontWeight: 600, color: T.fg } },
+              esc(r.label || pid)),
+            active ? h(Tag, { tone: 'accent' }, '使用中') : null,
+            h('span', { style: { flex: 1 } }),
+            h(Btn, { kind: 'ghost', size: 'sm', onClick: () => setSelPid('') }, '收起')),
+
+          r.note ? h('div', {
+            style: { fontSize: 10.5, color: T.fg3, marginBottom: 9, lineHeight: 1.7 },
+          }, r.note) : null,
+
+          FIELDS.map((f) => field(pid, f, p)),
+
+          // 模型：拉取 + 点选。后端拉不到会退回内置清单，source 会说明来源。
+          (() => {
+            const m = models[pid] || {}
+            const list = m.list || []
+            const curModel = (draft[pid] || {}).model !== undefined
+              ? draft[pid].model : p.model
+            return h('div', { style: { marginBottom: 6 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                h(Btn, {
+                  kind: 'ghost', size: 'sm', disabled: !!m.loading,
+                  title: '从这家 API 拉可用模型（拉不到会退回内置清单）',
+                  onClick: () => pullModels(pid),
+                }, m.loading ? '拉取中…' : '拉取模型'),
+                m.source === 'live'
+                  ? h(Tag, { tone: 'ok' }, 'API · ' + list.length)
+                  : m.source === 'known'
+                    ? h(Tag, { tone: 'warn' }, '内置 · ' + list.length)
+                    : null,
+                h('span', { style: { flex: 1 } })),
+              m.error ? h('div', {
+                style: { fontSize: 10, color: '#c98a2e', marginTop: 4, lineHeight: 1.7 },
+              }, m.error) : null,
+              list.length ? h('div', {
+                style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 },
+              }, list.map((name) => {
+                const on = curModel === name
+                return h('div', {
+                  key: name, onClick: () => setField(pid, 'model', name),
+                  title: name,
+                  style: {
+                    padding: '2px 7px', borderRadius: 10, cursor: 'pointer',
+                    fontSize: 9.5, maxWidth: '100%', overflow: 'hidden',
+                    textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    background: on ? 'rgba(77,159,255,.22)' : 'rgba(255,255,255,.06)',
+                    color: on ? '#9cc8ff' : T.fg3,
+                    border: '1px solid ' + (on ? 'rgba(77,159,255,.45)' : 'transparent'),
+                  },
+                }, name)
+              })) : null)
+          })(),
+
+          r.key_hint ? h('div', {
+            style: { fontSize: 10, color: '#5c626b', marginTop: 4, lineHeight: 1.7 },
+          }, r.key_hint) : null,
+
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 10 } },
+            p.key_set ? h(Btn, {
+              kind: 'ghost', size: 'sm', title: '清掉已保存的 key',
+              onClick: () => clearKey(pid),
+            }, '清 key') : null,
+            h('span', { style: { flex: 1 } }),
+            active ? null : h(Btn, {
+              kind: 'ghost', size: 'sm', title: '把这家设为当前使用',
+              onClick: () => pick(pid),
+            }, '用这家'),
+            h(Btn, {
+              kind: 'primary', size: 'sm', disabled: saving === pid,
+              onClick: () => saveProvider(pid),
+            }, saving === pid ? '保存中…' : '保存')))
+      }
+
+      /* ---- MOCK 开关 ---- */
+      const mockBox = () => h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 10,
+          padding: '11px 12px', borderRadius: T.r,
+          border: '1px solid ' + (mock ? 'rgba(242,84,91,.35)' : T.line),
+          background: mock ? 'rgba(242,84,91,.07)' : T.card,
+        },
+      },
+        h('div', { style: { flex: 1, minWidth: 0 } },
+          h('div', {
+            style: { fontSize: 12, fontWeight: 600, color: mock ? '#ff9ca1' : T.fg },
+          }, mock ? 'MOCK 已开 · 不花钱' : 'MOCK 已关 · 会真调用'),
+          h('div', {
+            style: { fontSize: 10.5, color: T.fg3, marginTop: 2, lineHeight: 1.6 },
+          }, mock ? '只出本地占位图，不联网、不扣费'
+                  : '调用真实 API，按次计费')),
+        h(Btn, {
+          kind: mock ? 'danger' : 'ghost', size: 'sm', onClick: toggleMock,
+        }, mock ? '关掉' : '打开'))
+
+      /* ---- 各分类内容 ---- */
+      const content = () => {
+        if (cat === 'overview') {
+          const cur = c.providers[c.active] || {}
+          const curName = (reg[c.active] || {}).label || c.active
+          return h('div', null,
+            h(Sect, null, '当前状态'),
+            h('div', {
+              style: {
+                padding: '11px 12px', borderRadius: T.r, marginBottom: 10,
+                border: '1px solid ' + T.line, background: T.card,
+              },
+            },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                dot(!!cur.key_set),
+                h('span', { style: { fontSize: 12, fontWeight: 600, color: T.fg } },
+                  esc(curName)),
+                cur.key_set ? h(Tag, { tone: 'ok' }, '就绪') : h(Tag, { tone: 'warn' }, '缺 key')),
+              h('div', {
+                style: { fontSize: 10.5, color: T.fg3, marginTop: 4, lineHeight: 1.7 },
+              }, '模型 ' + (cur.model || '未选') + (cur.base ? '　·　' + cur.base : ''))),
+
+            h(Sect, null, '快捷入口'),
+            h('div', {
+              style: {
+                display: 'grid', gap: 8,
+                gridTemplateColumns: wide ? 'repeat(2, minmax(0,1fr))' : 'repeat(2, minmax(0,1fr))',
+              },
+            },
+              card('q1', false, () => goCat('image'),
+                h('div', { style: { fontSize: 11.5, fontWeight: 600, color: T.fg } }, '生图供应商'),
+                h('div', { style: { fontSize: 10, color: T.fg3, marginTop: 3 } },
+                  provs.length + ' 家 · ' + cfgd + ' 家已配 key')),
+              card('q2', false, () => goCat('chat'),
+                h('div', { style: { fontSize: 11.5, fontWeight: 600, color: T.fg } }, '对话模型'),
+                h('div', { style: { fontSize: 10, color: T.fg3, marginTop: 3 } },
+                  llmOn ? '已就绪' : '缺 key')),
+              card('q3', false, () => goCat('advanced'),
+                h('div', { style: { fontSize: 11.5, fontWeight: 600, color: T.fg } }, '高级'),
+                h('div', { style: { fontSize: 10, color: T.fg3, marginTop: 3 } },
+                  mock ? 'MOCK 开' : 'MOCK 关'))),
+
+            h(Sect, null, '免花钱模式'),
+            mockBox())
+        }
+
+        if (cat === 'image') {
+          return h('div', null,
+            h(Sect, { right: h('span', { style: { fontSize: 10, color: T.fg3 } },
+              cfgd + '/' + provs.length + ' 已配') }, '生图供应商'),
+            h('div', {
+              style: {
+                display: 'grid', gap: 8,
+                gridTemplateColumns: 'repeat(auto-fill, minmax(' + (wide ? 152 : 132) + 'px, 1fr))',
+              },
+            }, provs.map(provCard)),
+            selPid && provs.includes(selPid) ? detail(selPid) : h('div', {
+              style: { fontSize: 10.5, color: '#5c626b', marginTop: 10, lineHeight: 1.8 },
+            }, '点卡片编辑 key / 模型 / 地址。'))
+        }
+
+        if (cat === 'chat') {
+          const L = c.llm || {}
+          return h('div', null,
+            h(Sect, null, '对话模型'),
+            h('div', {
+              style: {
+                display: 'grid', gap: 8,
+                gridTemplateColumns: 'repeat(auto-fill, minmax(' + (wide ? 152 : 132) + 'px, 1fr))',
+              },
+            },
+              card('llm', true, null,
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                  dot(!!L.key_set),
+                  h('span', { style: { fontSize: 11.5, fontWeight: 600, color: T.fg } },
+                    L.model || 'DeepSeek')),
+                h('div', { style: { fontSize: 10, color: T.fg3, marginTop: 4 } },
+                  L.key_set ? 'key 已配置' : '还没配 key'),
+                h('div', { style: { marginTop: 6 } },
+                  L.key_set ? h(Tag, { tone: 'ok' }, '就绪')
+                            : h(Tag, { tone: 'warn' }, '缺 key')))),
+            h('div', {
+              style: { fontSize: 10.5, color: '#5c626b', marginTop: 10, lineHeight: 1.8 },
+            }, '对话模型（首页那句输入用的）在独立 app 的设置页里填，插件里暂时只读。'))
+        }
+
+        /* advanced */
+        return h('div', null,
+          h(Sect, null, '免花钱模式'),
+          mockBox(),
+          h(Sect, null, '配置位置'),
+          h('div', {
+            style: {
+              padding: '10px 12px', borderRadius: T.r,
+              border: '1px solid ' + T.line, background: T.card,
+              fontSize: 10.5, color: T.fg3, lineHeight: 1.9,
+              fontFamily: 'ui-monospace,monospace', wordBreak: 'break-all',
+            },
+          }, 'config/settings.json'),
+          h('div', {
+            style: { fontSize: 10, color: '#5c626b', marginTop: 6, lineHeight: 1.8 },
+          }, 'key 是明文存的，这个文件不在 git 里 —— 但别把整个文件夹发给别人。'))
+      }
+
+      /* ---- 布局 ---- */
+      const menuItem = (m) => {
+        const on = cat === m.id
+        return h('div', {
+          key: m.id, onClick: () => goCat(m.id),
+          style: {
+            display: 'flex', alignItems: 'center', gap: 6,
+            padding: '6px 9px', borderRadius: 6, marginBottom: 2, cursor: 'pointer',
+            background: on ? 'rgba(77,159,255,.14)' : 'transparent',
+            color: on ? '#9cc8ff' : T.fg2,
+            fontSize: 11.5, fontWeight: on ? 600 : 400,
+            whiteSpace: 'nowrap', overflow: 'hidden',
+          },
+        },
+          h('span', { style: { flex: 1, minWidth: 0 } }, m.label),
+          m.n ? h('span', { style: { fontSize: 9.5, color: T.fg3 } }, m.n) : null)
+      }
+
+      const siteItem = (pid) => {
+        const p = (c.providers || {})[pid] || {}
+        const r = reg[pid] || {}
+        const on = cat === 'image' && selPid === pid
+        return h('div', {
+          key: 's-' + pid, onClick: () => openProvider(pid),
+          title: (r.label || pid) + (p.key_set ? '（已配 key）' : '（缺 key）'),
+          style: {
+            display: 'flex', alignItems: 'center', gap: 6,
+            padding: '5px 9px', borderRadius: 6, marginBottom: 1, cursor: 'pointer',
+            background: on ? 'rgba(255,255,255,.06)' : 'transparent',
+            color: on ? T.fg : T.fg3, fontSize: 10.5,
+            whiteSpace: 'nowrap', overflow: 'hidden',
+          },
+        },
+          dot(!!p.key_set),
+          h('span', {
+            style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' },
+          }, esc(r.label || pid)))
+      }
+
+      const topBar = h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 8, padding: '10px 11px 9px',
+          borderBottom: '1px solid ' + T.line, flex: '0 0 auto',
+        },
+      },
+        h(Btn, { kind: 'ghost', size: 'sm', onClick: props.onBack }, '‹ 项目'),
+        h('span', { style: { fontSize: 13, fontWeight: 600, color: T.fg } }, '设置'),
+        h('span', { style: { flex: 1 } }),
+        h(Btn, { kind: 'ghost', size: 'sm', title: '重新读取', onClick: load }, '↻'))
+
+      /* 注意：接可变参数。之前只接一个 inner，窄屏分支传了 chips + content 两块，
+         第二块被静默丢掉 —— 页面只剩分类条，内容区空白。 */
+      const bodyWrap = (...parts) => h('div', { className: 'yh-wrap', ref: wrapRef },
+        topBar,
+        err ? h('div', {
+          style: {
+            margin: '8px 11px 0', padding: '8px 11px', borderRadius: T.r2,
+            fontSize: 11.5, lineHeight: 1.7, wordBreak: 'break-word',
+            background: 'rgba(242,84,91,.1)',
+            border: '1px solid rgba(242,84,91,.32)', color: '#ff9ca1',
+          },
+        }, err) : null,
+        ...parts)
+
+      if (!c) return h(Boundary, null, bodyWrap(
+        h('div', { style: { padding: 30, textAlign: 'center', fontSize: 12, color: T.fg3 } },
+          '读取中…')))
+
+      /* 宽：左菜单 + 右内容；窄：顶部分类条 + 内容 */
+      if (wide) {
+        const label = (txt) => h('div', {
+          style: { fontSize: 9.5, color: '#5c626b', letterSpacing: '.08em',
+                   padding: '2px 9px 6px' },
+        }, txt)
+
+        const leftMenu = h('div', {
+          style: {
+            width: 118, flex: '0 0 auto', padding: '9px 8px',
+            borderRight: '1px solid ' + T.line, overflow: 'auto',
+          },
+        },
+          label('分类'),
+          MENU.map(menuItem),
+          h('div', { style: { height: 1, background: T.line, margin: '9px 9px 8px' } }),
+          label('站点'),
+          provs.map(siteItem))
+
+        const rightPane = h('div', {
+          style: { flex: 1, minWidth: 0, overflow: 'auto', padding: '10px 11px' },
+        }, content())
+
+        const row = h('div', {
+          style: { flex: 1, display: 'flex', minHeight: 0 },
+        }, leftMenu, rightPane)
+
+        return h(Boundary, null, bodyWrap(row))
+      }
+
+      return h(Boundary, null, bodyWrap(
+        h('div', {
+          style: {
+            display: 'flex', gap: 4, padding: '8px 10px', overflow: 'auto',
+            borderBottom: '1px solid ' + T.line, flex: '0 0 auto',
+          },
+        },
+          MENU.map((m) => {
+            const on = cat === m.id
+            return h('div', {
+              key: m.id, onClick: () => goCat(m.id),
+              style: {
+                padding: '4px 9px', borderRadius: 12, cursor: 'pointer', whiteSpace: 'nowrap',
+                fontSize: 11, flex: '0 0 auto',
+                background: on ? 'rgba(77,159,255,.18)' : 'rgba(255,255,255,.05)',
+                color: on ? '#9cc8ff' : T.fg2,
+                fontWeight: on ? 600 : 400,
+              },
+            }, m.label + (m.n ? ' ' + m.n : ''))
+          })),
+        h('div', { style: { flex: 1, overflow: 'auto', padding: '10px 11px' } }, content())))
+    }
+
+    /* ---------- 工具结果：内联在对话里 ---------- */
+    function ResultView(props) {
+      ensureCss()
+      const rpc = props.rpc
+      const r = props.result || props.value || {}
+      const files = r.files || []
+      const [srcs, setSrcs] = useState({})
+      const [zoom, setZoom] = useState(null)
+
+      useEffect(() => {
+        if (!rpc || !files.length) return
+        let alive = true
+        ;(async () => {
+          const next = {}
+          for (const f of files) {
+            try {
+              const v = await call(rpc, 'image', { path: f })
+              if (!alive) return
+              if (v?.dataBase64) {
+                next[f] = `data:${v.mediaType || 'image/png'};base64,${v.dataBase64}`
+              }
+            } catch {}
+          }
+          if (alive) setSrcs(next)
+        })()
+        return () => { alive = false }
+      }, [rpc, files.join('|')])
+
+      if (!r.ok && r.error) {
+        return h('div', { className: 'yh-wrap', style: { padding: 8 } },
+          h('div', { className: 'yh-err' }, `生成失败：${esc(r.error)}`),
+          r.hint ? h('div', { className: 'yh-err', style: { background: 'transparent', border: 'none', color: 'var(--dsw-alias-label-secondary,#8b8f96)' } }, esc(r.hint)) : null)
+      }
+
+      return h('div', { className: 'yh-inline' },
+        h('div', { className: 'yh-bar', style: { borderBottom: 'none', padding: '4px 2px' } },
+          h('span', { className: 'yh-tab on' }, esc(r.recipe || '—')),
+          r.preset ? h('span', { className: 'yh-tab' }, esc(r.preset)) : null,
+          r.size ? h('span', { className: 'yh-tab' }, esc(r.size)) : null,
+          r.elapsedSec ? h('span', { className: 'yh-tab' }, `${r.elapsedSec}s`) : null,
+          r.mock ? h('span', { className: 'yh-tab', style: { color: '#ff9ca1' } }, 'MOCK · 未花钱') : null),
+        files.length
+          ? h('div', { className: 'yh-grid', style: { padding: '4px 2px' } },
+              files.map((f) => h('div', {
+                key: f, className: 'yh-cell',
+                onClick: () => srcs[f] && setZoom(srcs[f]),
+              },
+                r.mock ? h('span', { className: 'm' }, 'MOCK') : null,
+                srcs[f] ? h('img', { src: srcs[f], alt: '' }) : null)))
+          : h('div', { className: 'yh-empty' }, '这次没有出图'),
+        r.prompt ? h('details', { style: { padding: '4px 2px' } },
+          h('summary', { style: { cursor: 'pointer', fontSize: 11.5, color: 'var(--dsw-alias-label-secondary,#8b8f96)' } },
+            `提示词 ${r.promptLength || r.prompt.length} 字符`),
+          h('div', { style: { fontSize: 11, lineHeight: 1.7, marginTop: 5, color: 'var(--dsw-alias-label-secondary,#8b8f96)', wordBreak: 'break-word' } },
+            esc(r.prompt))) : null,
+        zoom ? h('div', { className: 'yh-zoom', onClick: () => setZoom(null) },
+          h('img', { src: zoom })) : null)
+    }
+
+    // ------------------------------------------------------------------
+    const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'connection']
+
+    function apply(ctx) {
+      ensureCss()
+
+      const connection = ctx.get('connection')
+      const rpc = connection?.rpc || null
+      if (!rpc) return
+
+      // ---- 无限画布：注册到 shell.overlay（占满整屏）----
+      // overlay 组件一直挂着，用内部 state 控制显不显示。
+      // 外部通过 openCanvasFn 打开。
+      const Canvas = makeCanvas(React, rpc, call)
+      let openCanvasFn = null
+
+      function CanvasHost() {
+        const [open, setOpen] = useState(false)
+        const [pid, setPid] = useState('')
+        useEffect(() => {
+          openCanvasFn = (p) => { setPid(p || ''); setOpen(true) }
+          return () => { openCanvasFn = null }
+        }, [])
+        if (!open || !pid) return null
+        const node = h(Canvas, { pid, onClose: () => setOpen(false) })
+        // 挂到 body 才算真全屏：不受侧栏/主区/overlayLayer 任何容器限制
+        return createPortal ? createPortal(node, document.body) : node
+      }
+
+      try {
+        ctx.slots.inject('shell.overlay', () =>
+          ctx.slots.register({ name: 'shell.overlay', id: 'youhui-canvas' }, CanvasHost))
+      } catch { /* 没有 overlay 插槽就算了 */ }
+
+      // 快捷键 + 命令面板入口：右侧栏标签页被叉掉后，这是最稳的回退
+      // （用户不一定找得到右下角的小按钮）
+      const shortcuts = (() => { try { return ctx.get('shortcuts') } catch { return null } })()
+      if (shortcuts && typeof shortcuts.register === 'function') {
+        try {
+          const key = {
+            code: 'KeyY',
+            modifiers: ['primary', 'shift'],
+          }
+          // 直接 register，返回的 disposer 交给 ctx.effect 管理
+          // （不要再套一层 ctx.effect(() => shortcuts.register(...))，
+          //   register 本身可能已经用了 effect，双层会让命令被立刻释放）
+          const disposeCmd = shortcuts.register({
+            id: 'youhui.open',
+            label: () => '游绘：打开画布',
+            aliases: ['youhui', '游绘', 'canvas', '画布'],
+            defaults: {
+              'desktop:macos': key, 'desktop:windows': key, 'desktop:linux': key,
+              'web:macos': key, 'web:windows': key, 'web:linux': key,
+            },
+            regions: ['page', 'editable'],
+            resolve: () => ({
+              status: 'handled',
+              run: () => { if (openCanvasFn) openCanvasFn() },
+            }),
+          })
+          if (typeof disposeCmd === 'function') {
+            ctx.effect(() => disposeCmd, 'youhui: canvas command')
+          }
+        } catch { /* 老版本没有 shortcuts 服务 */ }
+      }
+
+      // ---- 侧栏开关 ----
+      const tabs = (() => { try { return ctx.get('sidebarRightTabs') } catch { return null } })()
+
+      /* ══ 对话图片 → 游绘图  ══
+
+         用 DSH 官方的右键菜单扩展点，**不动它的界面**：
+           ctx.contextMenus.register({ id, target: 'image', resolve })
+         resolve 拿到的是 {(url, name, mediaType)}，返回一个带 run 的菜单项。
+         菜单项的失败提示由 DSH 自己弹（通过 failureLabel）。
+
+         为什么不做成"图片旁边的小按钮"：
+           图片是 conversation.images.content 这个 Factory 在渲染，
+           在旁边塞东西要么替换掉整个渲染器（要自己重写 gallery + 大图查看），
+           要么往它 DOM 里插节点改它样式 —— 前者太重，后者就是你不想的那种做法。
+         右键菜单是唯一"插件正规、不碰别人地盘"的位置。 */
+      const ctxMenus = (() => { try { return ctx.get('contextMenus') } catch { return null } })()
+      if (ctxMenus && typeof ctxMenus.register === 'function') {
+        try {
+          const off = ctxMenus.register({
+            id: 'youhui.imageToCanvas',
+            target: 'image',
+            order: 60,
+            resolve: (value) => {
+              const url = value && value.url
+              if (!url) return []
+              return [{
+                id: 'youhui.sendImage',
+                label: '发送到游绘画布',
+                failureLabel: '发送失败（先在游绘里打开一个项目）',
+                run: async () => {
+                  if (!CURRENT_PID) throw new Error('no project')
+                  const resp = await fetch(url)
+                  if (!resp.ok) throw new Error('fetch ' + resp.status)
+                  const blob = await resp.blob()
+                  if (!blob.size) throw new Error('empty')
+                  const dataUrl = await new Promise((res, rej) => {
+                    const fr = new FileReader()
+                    fr.onload = () => res(String(fr.result || ''))
+                    fr.onerror = () => rej(new Error('read'))
+                    fr.readAsDataURL(blob)
+                  })
+                  const r1 = await call(rpc, 'assetImport', {
+                    name: (value.name || '对话图') + '-' + Date.now() + '.png',
+                    dataBase64: dataUrl,
+                  })
+                  if (!r1?.ok) throw new Error(r1?.error || 'import')
+                  const r2 = await call(rpc, 'projectAddNode', {
+                    pid: CURRENT_PID, asset_id: r1.assetId, stage: 'draft',
+                  })
+                  if (!r2?.ok) throw new Error(r2?.error || 'add')
+                  if (typeof ctxMenus.notify === 'function') {
+                    ctxMenus.notify('已放进游绘画布 · ' + (r1.size || ''), true)
+                  }
+                },
+              }]
+            },
+          })
+          if (typeof off === 'function') {
+            ctx.effect(() => off, 'youhui: image context action')
+          }
+        } catch (e) {
+          ctx.logger?.warn?.('[游绘] 注册右键菜单失败: ' + (e?.message || e))
+        }
+      }
+      const right = (() => { try { return ctx.get('sidebarRight') } catch { return null } })()
+      const hasSidebar = !!(tabs && typeof tabs.register === 'function'
+                            && right && typeof right.openTab === 'function')
+
+      if (hasSidebar) {
+        // ① 类型：右侧栏靠它知道有这个标签页
+        try {
+          ctx.sidebarRightTabs.register({
+            id: TAB_ID,
+            kind: TAB_KIND,
+            title: () => '游绘',
+            guide: [{
+              id: 'canvas',
+              title: '游绘 · 画布',
+              description: '看风格码和已生成的图',
+            }],
+          })
+        } catch { /* 忽略 */ }
+
+        // ② 主体
+        try {
+          ctx.slots.inject('sidebar.right.pane.tab', () =>
+            ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID },
+              (p) => h(Studio, { ...p, rpc, Canvas, onOpenCanvas: (pid) => openCanvasFn && openCanvasFn(pid) })))
+        } catch { /* 忽略 */ }
+
+        // ③ 开一次 —— 不开的话类型注册了也不会出现，用户看不到任何东西
+        let opened = false
+        const openTab = () => {
+          try { ctx.sidebarRight.openTab(TAB_KIND) } catch { /* 忽略 */ }
+        }
+        const openOnce = () => {
+          if (opened) return
+          opened = true
+          openTab()
+        }
+        try {
+          ctx.effect(() => {
+            const t = setTimeout(openOnce, 900)
+            return () => clearTimeout(t)
+          }, 'youhui: open sidebar tab once')
+        } catch { setTimeout(openOnce, 900) }
+
+        // ④ 常驻入口：输入框旁的小按钮，随时能重新打开
+        //    （用户叉掉标签页后，没有这个就再也找不回来了）
+        try {
+          ctx.slots.inject('conversation.composer.dock', () =>
+            ctx.slots.register({
+              name: 'conversation.composer.dock',
+              id: 'youhui-dock',
+              order: 5,
+            }, () => h(DockButton, { onOpen: openTab, onCanvas: () => openCanvasFn && openCanvasFn() })))
+        } catch { /* 没有这个插槽就算了 */ }
+      } else {
+        // 旧宿主没有右侧栏 API —— 退回对话区页签（仍然可见）
+        try {
+          ctx.slots.inject('conversation.view', () =>
+            ctx.slots.register({ name: 'conversation.view', key: TAB_ID,
+                                 title: '游绘', order: 60 },
+              (p) => h(Panel, { ...p, rpc })))
+        } catch { /* 忽略 */ }
+      }
+
+      // 工具结果视图（跟侧栏无关，总是注册）
+      try {
+        ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+          name: 'tool.call.toolview',
+          key: 'youhui_generate',
+          inject: () => ({ rpc }),
+        }, ResultView))
+      } catch { /* 忽略 */ }
+    }
+
+    const module = { exports: {} }
+    // 测试钩子：让 test-render.mjs 能直接把 Canvas 跑起来。
+    // 生产环境没人调它，无副作用。
+    module.exports.__makeCanvas = makeCanvas
+    module.exports.__ArchivePanel = ArchivePanel
+    module.exports.__SettingsView = SettingsView
+    module.exports.__Studio = Studio
+    module.exports.__React = React
+    module.exports.apply = apply
+    module.exports.inject = inject
+    return module.exports
+  },
+})
