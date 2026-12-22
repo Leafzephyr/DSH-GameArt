@@ -3,7 +3,26 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "游绘 · 游戏美术工作台（DSH 插件版）：配方 + 生图 + 画布",
+  "description": "游绘 · 面向 2D 游戏美术的 DSH 画布插件：参考图连线生图、素材管理、档案追溯",
+  "author": "Leafzephyr",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Leafzephyr/DSH-GameArt.git"
+  },
+  "homepage": "https://github.com/Leafzephyr/DSH-GameArt#readme",
+  "bugs": {
+    "url": "https://github.com/Leafzephyr/DSH-GameArt/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "game-art",
+    "canvas",
+    "image-generation",
+    "concept-art",
+    "unity"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
