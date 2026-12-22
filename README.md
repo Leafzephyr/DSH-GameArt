@@ -1,8 +1,26 @@
 # 游绘 · 面向 2D 游戏美术的 DSH 画布插件
 
+[![npm](https://img.shields.io/npm/v/@leafzephyr/dsh-youhui.svg)](https://www.npmjs.com/package/@leafzephyr/dsh-youhui)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 一个 **DSH 内置画布**。给 2D 游戏美术用来摆图、比图、留着每张图怎么来的。
 
 不是独立软件，是 DeepSeek Harness（DSH）的插件。
+
+---
+
+## 安装（一行）
+
+```bash
+dsh plugin add @leafzephyr/dsh-youhui
+```
+
+也可以走界面：**DSH → 插件 → 添加插件** → 填 `@leafzephyr/dsh-youhui`。
+
+装完重启 DSH，右侧栏出现「游绘」。
+这样装的好处是**插件管理里能看到新版本**；想改代码再用下方的「方式 B」。
+
+> 需要 Python ≥ 3.10 和 Pillow，见下方「安装」一节。
 
 ---
 
