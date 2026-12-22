@@ -105,16 +105,47 @@ if (typeof mod.apply !== 'function') {
 // ---------- 假 ctx：记录注册的组件，然后逐个渲染 ----------
 const registered = []
 const registeredTools = []
+const registeredTabs = []          // 侧栏标签页的原始注册参数（用来查宿主契约）
+const tabsContract = { fails: [] }
 let failed = 0
 function makeCtx() {
   const store = new Map()
   const services = {
     connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
-    sidebarRightTabs: { register: () => () => {} },
+    sidebarRightTabs: {
+      register: (def) => {
+        registeredTabs.push(def)
+        /* 宿主契约（dsh-client-ui-sidebar-right 的 tab-registry.ts）：
+             title(address)      必须是函数
+             guide[].title()     必须是函数
+             guide[].description() 必须是函数（有就必须是）
+           传字符串不会在注册时报错，而是在渲染时抛
+           「entry title is not a function」，整个侧栏标签页崩掉 ——
+           这个坑真踩过（2026-12-23），所以在这里钉死。 */
+        const bad = []
+        if (typeof def.title !== 'function') bad.push('title 不是函数')
+        for (const g of (def.guide || [])) {
+          if (typeof g.title !== 'function') bad.push(`guide[${g.id}].title 不是函数`)
+          if (g.description !== undefined && typeof g.description !== 'function') {
+            bad.push(`guide[${g.id}].description 不是函数`)
+          }
+        }
+        if (bad.length) tabsContract.fails.push(...bad)
+        return () => {}
+      },
+    },
     sidebarRight: { openTab: () => {} },
     shortcuts: { register: () => () => {} },
   }
   return {
+    /* cordis 里注册过的服务同时也是 ctx 上的属性（`ctx.sidebarRightTabs`）。
+       真实环境两者等价；mock 之前只做了 get()，导致 client.js 里那些
+       `ctx.sidebarRightTabs.register(...)` 全被 try/catch 默默吞掉 ——
+       侧栏注册从来没被测试跑过，thunk 那个坑就是这么漏出去的。 */
+    sidebarRightTabs: services.sidebarRightTabs,
+    sidebarRight: services.sidebarRight,
+    shortcuts: services.shortcuts,
+    contextMenus: { register: () => () => {} },
     get(name) { return store.has(name) ? store.get(name) : services[name] },
     set(name, v) { store.set(name, v) },
     inject(_deps, fn) {
@@ -142,6 +173,33 @@ try {
 } catch (e) {
   console.error('  ✗ apply 抛错:', e.message)
   process.exit(1)
+}
+
+// ---------- 侧栏标签页注册：宿主契约（thunk 而不是字符串）----------
+console.log('\n— 侧栏标签页契约 —')
+{
+  if (!registeredTabs.length) {
+    failed++
+    console.error('  ✗ 没有注册任何侧栏标签页')
+  } else {
+    const d = registeredTabs[0]
+    const checks = [
+      ['id', typeof d.id === 'string' && d.id.length > 0],
+      ['kind', typeof d.kind === 'string' && d.kind.length > 0],
+      ['title 可调用', typeof d.title === 'function' && typeof d.title('x') === 'string'],
+      ['guide 有标题', (d.guide || []).every((g) =>
+        typeof g.title === 'function' && typeof g.title() === 'string')],
+      ['guide 描述可调用', (d.guide || []).every((g) =>
+        g.description === undefined || typeof g.description() === 'string')],
+      ['没有把 thunk 传成字符串', tabsContract.fails.length === 0],
+    ]
+    let bad = 0
+    for (const [name, okOne] of checks) {
+      if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
+    }
+    if (bad) failed += bad
+    else console.log(`  ✓ 侧栏标签页契约 ${checks.length}/${checks.length} 项`)
+  }
 }
 
 // ---------- 工具定义（index.js 是宿主半边，静态检查）----------
@@ -409,6 +467,244 @@ console.log('\n— 生图卡片 + 连线 —')
       console.error(`  ✗ 生图卡片: ${e.constructor.name}: ${e.message}`)
     }
   }
+}
+
+// ---------- 工作台卡片（拆图节点）----------
+console.log('\n— 工作台卡片 —')
+{
+  const rpcW = { call: async () => ({ ok: true, value: {} }) }
+  const C = mod.__makeCanvas(React, rpcW, async () => ({}))
+  const props = { mode: 'panel', pid: 'p1', rpc: rpcW, onClose: noop }
+  const renderVia = (Comp, pr) =>
+    expand({ $$el: true, type: Comp, props: pr, children: [] })
+
+  states.length = 0
+  try { renderVia(C, props) } catch (e) {
+    failed++
+    console.error(`  ✗ 工作台 首遍: ${e.constructor.name}: ${e.message}`)
+  }
+
+  const nodeIdx = states.findIndex((v) => v === null)
+  if (nodeIdx < 0) {
+    failed++
+    console.error('  ✗ 找不到 nodes 槽位')
+  } else {
+    states[nodeIdx] = [
+      { id: 'ref1', path: 'x/sheet.png', assetId: 'generated/sheet', kind: 'image',
+        type: 'asset', stage: 'draft', x: 0, y: 0, w: 200, h: 200, aspect: 1 },
+      { id: 'w1', path: '', assetId: '', kind: 'work', type: 'workbench',
+        stage: 'draft', x: 320, y: 40, w: 300, h: 240,
+        params: { op: 'split', skip: 1, names: '角色A,角色B' } },
+    ]
+    const empties = states
+      .map((v, i) => [v, i])
+      .filter(([v]) => Array.isArray(v) && v.length === 0)
+      .map(([, i]) => i)
+    const edgesIdx = empties[2]
+    if (edgesIdx !== undefined) states[edgesIdx] = [{ id: 'e1', from: 'ref1', to: 'w1' }]
+
+    try {
+      const tree = renderVia(C, props)
+      const flat = JSON.stringify(tree)
+      const count = (needle) => flat.split(needle).length - 1
+      const checks = [
+        ['工作台卡片 .yc-wb', count('yc-wb') >= 1],
+        ['标题「拆图」', flat.includes('拆图')],
+        ['说明文字提到不花钱', flat.includes('不花钱')],
+        ['连入计数', flat.includes('连入 1 张')],
+        ['跳过最左（参数）', flat.includes('跳过最左')],
+        ['skip 回填', flat.includes('"value":"1"') || flat.includes('value":1')],
+        ['名字回填', flat.includes('角色A,角色B')],
+        ['进端口', count('yc-port') >= 2],
+        // 加节点不再占底栏按钮：底栏只放"对整张画布的操作"
+        ['底栏没有 ＋ 节点 按钮', !flat.includes('＋ 节点')],
+      ]
+      let bad = 0
+      for (const [name, okOne] of checks) {
+        if (!okOne) { bad++; console.error(`  ✗ ${name} 没渲染`) }
+      }
+      if (bad) failed += bad
+      else console.log(`  ✓ 工作台卡片 ${checks.length}/${checks.length} 项`)
+    } catch (e) {
+      failed++
+      console.error(`  ✗ 工作台: ${e.constructor.name}: ${e.message}`)
+    }
+  }
+}
+
+// ---------- 加节点只有一个入口：双击空白 ----------
+console.log('\n— 加节点入口 —')
+{
+  const src = readFileSync(join(HERE, 'client.js'), 'utf-8')
+
+  // 双击空白要调 openAddAt（并带上鼠标位置）
+  const dbl = src.match(/onDoubleClick:\s*\(e\)\s*=>\s*\{[\s\S]{0,500}?\}\s*,/)
+  const dblBody = dbl ? dbl[0] : ''
+  // 底栏那一排按钮里不该再有"加节点"
+  const btn = src.match(/yc-btn[^\n]*\n[^\n]*\n[^\n]*＋ 节点/)
+
+  const checks = [
+    ['双击空白调 openAddAt', /openAddAt\(e\.clientX,\s*e\.clientY\)/.test(dblBody)],
+    ['双击节点不触发菜单', /closest\('\.yc-node'\)\)\s*return/.test(dblBody)],
+    ['菜单落在双击点（世界坐标）', /setAddWorld\(worldOf\(/.test(src)],
+    ['加节点带位置参数', /nodeAdd',\s*\{\s*\n?\s*pid,\s*type,\s*params: params \|\| \{\},/.test(src)
+      && /addWorld \? \{ x: Math\.round\(addWorld\.x\)/.test(src)],
+    ['生图卡片也落在双击点', /const addGenCard = async \(at\)/.test(src)
+      && /addGenCard\(addWorld\)/.test(src)],
+    ['底栏没有加节点按钮', !btn && !src.includes("}, '＋ 节点')")],
+    ['适应按钮还在（双击手势让出去了）', src.includes("}, '适应')")],
+  ]
+  let bad = 0
+  for (const [name, okOne] of checks) {
+    if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
+  }
+  if (bad) failed += bad
+  else console.log(`  ✓ 加节点入口 ${checks.length}/${checks.length} 项（双击空白，无底栏按钮）`)
+}
+
+// ---------- 素材库：列表 / 筛选 / 只读标记 ----------
+console.log('\n— 素材库 —')
+{
+  const A = mod.__AssetLibrary
+  if (typeof A !== 'function') {
+    failed++
+    console.error('  ✗ 没有导出 __AssetLibrary')
+  } else {
+    const rpcA = { call: async () => ({ ok: true, value: {} }) }
+    const props = {
+      rpc: rpcA, rootRef: { current: null }, pid: 'p1',
+      onBack: noop,
+    }
+    const renderVia = (Comp, pr) =>
+      expand({ $$el: true, type: Comp, props: pr, children: [] })
+
+    states.length = 0
+    try { renderVia(A, props) } catch (e) {
+      failed++
+      console.error(`  ✗ 素材库 首遍: ${e.constructor.name}: ${e.message}`)
+    }
+
+    // data 的初始值是 null
+    const dataIdx = states.findIndex((v) => v === null)
+    if (dataIdx < 0) {
+      failed++
+      console.error('  ✗ 找不到 data 槽位')
+    } else {
+      states[dataIdx] = {
+        assets: [
+          { id: 'generated/a', file: 'assets/generated/a.png', name: '角色A',
+            category: '角色单体', state: '采用', kind: 'generated', editable: true },
+          { id: 'thumb/b', file: 'assets/thumbs/b.png', name: '案例图',
+            category: '未分类', state: '', kind: 'case', editable: false },
+        ],
+        categories: ['角色单体', '未分类'],
+        states: ['待定', '采用', '弃用', '参考'],
+        kinds: ['generated', 'imported', 'case'],
+      }
+      try {
+        const tree = renderVia(A, props)
+        const flat = JSON.stringify(tree)
+        const checks = [
+          ['外壳 yh-wrap', flat.includes('yh-wrap')],
+          ['标题「素材库」', flat.includes('素材库')],
+          ['张数', flat.includes('2 张')],
+          ['搜索框', flat.includes('搜名字')],
+          ['状态 chip', flat.includes('采用')],
+          ['分类 chip', flat.includes('角色单体')],
+          ['素材名', flat.includes('角色A')],
+          ['只读标记', flat.includes('只读')],
+        ]
+        let bad = 0
+        for (const [name, okOne] of checks) {
+          if (!okOne) { bad++; console.error(`  ✗ ${name} 没渲染`) }
+        }
+        if (bad) failed += bad
+        else console.log(`  ✓ 素材库 ${checks.length}/${checks.length} 项`)
+      } catch (e) {
+        failed++
+        console.error(`  ✗ 素材库: ${e.constructor.name}: ${e.message}`)
+      }
+    }
+  }
+
+  // 前端不能自己重写筛选/删除规则；入口要挂在面板里
+  const src = readFileSync(join(HERE, 'client.js'), 'utf-8')
+  const checks = [
+    ['筛选走后端（query/category/state）',
+      /call\(rpc, 'assets', \{\s*\n?\s*limit: 400, query: qDebounced, category: cat, state,/.test(src)],
+    ['缩略图批量拿（不逐张）', /call\(rpc, 'imageBatch', \{ pid: '', limit: 400 \}\)/.test(src)],
+    ['删除前会拦「还被画布用着」', /usedBy/.test(src) && /assetDelete/.test(src)],
+    ['首页有素材库入口', /title: '所有素材：跨项目复用、改判定、删除'/.test(src)],
+    ['画布顶栏有素材库入口', /title: '素材库：所有素材，跨项目复用'/.test(src)],
+  ]
+  let bad2 = 0
+  for (const [name, okOne] of checks) {
+    if (!okOne) { bad2++; console.error(`  ✗ ${name}`) }
+  }
+  if (bad2) failed += bad2
+  else console.log(`  ✓ 素材库接线 ${checks.length}/${checks.length} 项`)
+}
+
+// ---------- 适应画面：必须按画布容器算，不是按 window ----------
+console.log('\n— 适应画面 —')
+{
+  const computeFit = mod.__computeFit
+  if (typeof computeFit !== 'function') {
+    failed++
+    console.error('  ✗ 没有导出 __computeFit')
+  } else {
+    const nodes = [
+      { id: 'a', stage: 'draft', x: 0, y: 0, w: 200, h: 200 },
+      { id: 'b', stage: 'draft', x: 600, y: 0, w: 200, h: 200 },
+      { id: 'c', stage: 'draft', x: 0, y: 400, w: 200, h: 200 },
+    ]
+    // 内嵌面板那种窄容器 —— 以前用 window 尺寸算，位移会把内容推出画布
+    const boxes = [
+      { name: '窄面板 400×800', width: 400, height: 800 },
+      { name: '全屏 1920×1032', width: 1920, height: 1032 },
+      { name: '宽扁 1200×420', width: 1200, height: 420 },
+    ]
+    const checks = []
+    for (const b of boxes) {
+      const v = computeFit(nodes, [], b)
+      // 每个节点在容器内的可见性：世界坐标 → 屏幕坐标，要求中心落在容器内
+      const inside = nodes.every((n) => {
+        const cx = (n.x + n.w / 2) * v.z + v.x
+        const cy = (n.y + n.h / 2) * v.z + v.y
+        return cx >= 0 && cx <= b.width && cy >= 0 && cy <= b.height
+      })
+      const sane = v.z >= 0.2 && v.z <= 1
+        && Number.isFinite(v.x) && Number.isFinite(v.y)
+      checks.push([`${b.name}：所有节点落在画面内`, inside && sane])
+    }
+    // 空画布不能崩，也不能把视角算成 NaN
+    const empty = computeFit([], [], { width: 400, height: 800 })
+    checks.push(['空画布回退到 100%', empty.z === 1 && Number.isFinite(empty.x)])
+    // 隐藏的分组不参与包围盒
+    const hid = computeFit(nodes, ['draft'], { width: 800, height: 600 })
+    checks.push(['全隐藏时回退 100%', hid.z === 1])
+
+    let bad = 0
+    for (const [name, okOne] of checks) {
+      if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
+    }
+    if (bad) failed += bad
+    else console.log(`  ✓ 适应画面 ${checks.length}/${checks.length} 项（含窄面板，不再用 window 尺寸）`)
+  }
+
+  // 按钮不能把 React 事件当节点数组传进去 —— 那正是"点了没反应"的根因
+  const src = readFileSync(join(HERE, 'client.js'), 'utf-8')
+  const bound = [
+    ['「适应」按钮包了一层', /onClick: \(\) => fit\(\),/.test(src)],
+    ['fit 只认数组参数', /Array\.isArray\(useNodes\) \? useNodes : \(nodes \|\| \[\]\)/.test(src)],
+    ['fit 用容器尺寸', /canvasRef\.current/.test(src) && /computeFit\(list, hid, \{/.test(src)],
+  ]
+  let bad2 = 0
+  for (const [name, okOne] of bound) {
+    if (!okOne) { bad2++; console.error(`  ✗ ${name}`) }
+  }
+  if (bad2) failed += bad2
+  else console.log(`  ✓ 缩放入口 ${bound.length}/${bound.length} 项（事件不会被当成节点数组）`)
 }
 
 // ---------- 拖大小必须保持原图比例（纯数学，抓回归）----------

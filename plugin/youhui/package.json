@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-youhui",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "游绘 · 面向 2D 游戏美术的 DSH 画布插件：参考图连线生图、素材管理、档案追溯",
@@ -76,6 +76,7 @@
   "scripts": {
     "test": "node test-render.mjs && node lib/bridge.test.mjs",
     "test:render": "node test-render.mjs",
-    "test:bridge": "node lib/bridge.test.mjs"
+    "test:bridge": "node lib/bridge.test.mjs",
+    "test:py": "python lib/test_split.py && python lib/test_workbench.py && python lib/test_assets.py"
   }
 }

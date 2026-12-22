@@ -244,6 +244,8 @@ def op_projectOpen(root: str, pid: str) -> dict:
 
         nodes.append({
             "id": n.get("id"),
+            # 类型：老数据由 nodetypes.infer 推出来（projects.load 已在内存里补过）
+            "type": n.get("type") or "asset",
             "assetId": aid,
             "file": url,
             "kind": n.get("kind") or "image",
@@ -257,6 +259,8 @@ def op_projectOpen(root: str, pid: str) -> dict:
             "name": n.get("name") or "",
             # 生图卡片自己的配置（提示词/模型/尺寸/n）
             "cfg": n.get("cfg") or None,
+            # 工作台/分组自己的参数（拆图的 skip/want/names 等）
+            "params": n.get("params") or None,
         })
 
     if fixed:
@@ -516,9 +520,11 @@ def op_nodeClone(root: str, pid: str, node_id: str) -> dict:
     if not node:
         return {"ok": False, "error": "复制不了（节点不存在）"}
     return {"ok": True, "node": {
-        "id": node["id"], "kind": node.get("kind"), "assetId": node.get("assetId"),
+        "id": node["id"], "type": node.get("type"), "kind": node.get("kind"),
+        "assetId": node.get("assetId"),
         "x": node["x"], "y": node["y"], "w": node["w"], "h": node["h"],
         "stage": node.get("stage"), "name": node.get("name") or "",
+        "params": node.get("params") or None,
     }}
 
 
@@ -722,26 +728,123 @@ def op_generated(root: str, limit: int = 200) -> dict:
     return {"ok": True, "files": items}
 
 
-def op_assets(root: str, limit: int = 300) -> dict:
-    """素材库：所有可用的图（用于「从素材库加到画布」）"""
+def op_assets(root: str, limit: int = 300, kind: str = "", state: str = "",
+              category: str = "", query: str = "") -> dict:
+    """
+    素材库：所有可用的图。
+
+    筛选放在后端：前端只管显示，不在 JS 里重写一遍"分类/状态怎么算"。
+    搜索也在这儿 —— 素材量级是几百张，一次全发比分页简单，且断线重连不用记状态。
+    """
     cfg, projlib, store = _bootstrap(root)
+    q = str(query or "").strip().lower()
     items = []
     for a in store.scan():
         url = (a.get("url") or "").lstrip("/")
         if not url:
             continue
+        if kind and (a.get("kind") or "") != kind:
+            continue
+        if state and (a.get("state") or "") != state:
+            continue
+        if category and (a.get("category") or "未分类") != category:
+            continue
+        if q:
+            hay = " ".join(str(a.get(k) or "") for k in
+                           ("name", "category", "state", "preset", "prompt", "note"))
+            if q not in hay.lower():
+                continue
         items.append({
             "id": a.get("id"),
             "file": url,
             "name": a.get("name") or "",
-            "category": a.get("category") or "",
+            "category": a.get("category") or "未分类",
             "state": a.get("state") or "",
             "kind": a.get("kind") or "",
             "recipe": a.get("recipe") or "",
+            "preset": a.get("preset") or "",
+            "size": a.get("size") or "",
+            "note": a.get("note") or "",
+            "mtime": a.get("mtime") or 0,
+            # 案例图是只读的（别人的产出，没有档案件）
+            "editable": bool(a.get("editable")),
         })
-        if len(items) >= limit:
+        if len(items) >= max(1, int(limit or 300)):
             break
-    return {"ok": True, "assets": items}
+    return {"ok": True, "assets": items,
+            "categories": store.categories(),
+            "states": list(store.STATES),
+            "kinds": ["generated", "imported", "case"]}
+
+
+def _asset_refs(root: str, asset_id: str) -> list:
+    """
+    哪些项目 / 节点正在用这张素材。
+
+    为什么要查：删素材会把画布上那个节点变成空图 —— 用户看到的是"图没了"，
+    但他只以为自己删了素材库里的一份。宁可拒绝删除并说清楚。
+    一次扫完所有项目，不做 N 次 list_all。
+    """
+    out = []
+    d = os.path.join(root, "data", "projects")
+    if not os.path.isdir(d):
+        return out
+    for f in os.listdir(d):
+        if not f.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(d, f), encoding="utf-8") as fh:
+                p = json.load(fh)
+        except Exception:
+            continue
+        for n in p.get("nodes") or []:
+            if (n.get("assetId") or "") == asset_id:
+                out.append({"pid": p.get("id") or f[:-5],
+                            "project": p.get("name") or p.get("id") or "",
+                            "nodeId": n.get("id") or ""})
+    return out
+
+
+def op_assetUpdate(root: str, asset_id: str, patch: dict | None = None,
+                   **kw) -> dict:
+    """改素材的名字 / 分类 / 状态 / 备注。只改同名档案件，不动图。"""
+    cfg, projlib, store = _bootstrap(root)
+    aid = str(asset_id or "").strip()
+    if not aid:
+        return {"ok": False, "error": "要指定 asset_id"}
+    body = dict(patch or {})
+    for k in ("name", "category", "state", "note"):
+        if k in kw and kw[k] is not None:
+            body[k] = kw[k]
+    if not body:
+        return {"ok": False, "error": "没有要改的字段"}
+    return store.update(aid, body)
+
+
+def op_assetDelete(root: str, asset_id: str) -> dict:
+    """
+    删素材（图 + 档案件 + 缩略图）。
+
+    被画布引用时**拒绝**：删了会让那些节点变成空图，而用户以为自己只删了库里一份。
+    真要删，先把它从画布移除。
+    """
+    cfg, projlib, store = _bootstrap(root)
+    aid = str(asset_id or "").strip()
+    if not aid:
+        return {"ok": False, "error": "要指定 asset_id"}
+
+    refs = _asset_refs(root, aid)
+    if refs:
+        return {"ok": False,
+                "error": f"还有 {len(refs)} 处画布在用这张图，先从那些画布移除再删",
+                "usedBy": refs}
+    return store.delete(aid)
+
+
+def op_assetUsedIn(root: str, asset_id: str) -> dict:
+    """这张素材被哪些画布引用（删之前先看，或者想知道它用在哪）。"""
+    _bootstrap(root)
+    return {"ok": True, "usedBy": _asset_refs(root, str(asset_id or ""))}
 
 
 def op_config(root: str) -> dict:
@@ -788,6 +891,205 @@ def op_setMock(root: str, on: bool) -> dict:
     return {"ok": True, "mock": cfg.mock_on()}
 
 
+# ══════════════════════════════════════════════════════════════════════
+# 节点类型（类型表见 src/nodetypes.py）
+#
+# 前端"加节点"菜单不写死 —— 从后端读，否则菜单和类型表必然分叉。
+# ══════════════════════════════════════════════════════════════════════
+def op_nodeTypes(root: str) -> dict:
+    _bootstrap(root)
+    import nodetypes
+    return {"ok": True, "types": nodetypes.public_list()}
+
+
+def op_nodeAdd(root: str, pid: str, type: str = "asset", params: dict | None = None,
+               x=None, y=None, w=None, h=None, stage: str = "") -> dict:
+    """按类型加一个节点。目前能加的见 nodetypes.ADDABLE。"""
+    cfg, projlib, store = _bootstrap(root)
+    import nodetypes
+
+    if type not in nodetypes.ADDABLE:
+        return {"ok": False, "error": f"这个类型不能新增：{type}",
+                "available": nodetypes.ADDABLE}
+    if not projlib.load(pid):
+        return {"ok": False, "error": "项目不存在"}
+
+    p = dict(params or {})
+    if type == "workbench":
+        op = str(p.get("op") or "")
+        if op not in nodetypes.WORKBENCH_OPS:
+            return {"ok": False, "error": f"工作台没有这种活：{op}",
+                    "available": sorted(nodetypes.WORKBENCH_OPS)}
+        merged = dict(nodetypes.WORKBENCH_OPS[op]["default_params"])
+        merged.update({k: v for k, v in p.items() if v not in (None, "")})
+        merged["op"] = op
+        p = merged
+
+    def num(v):
+        try:
+            return None if v is None or v == "" else float(v)
+        except (TypeError, ValueError):
+            return None
+
+    node = projlib.add_typed_node(pid, type, params=p, x=num(x), y=num(y),
+                                  w=num(w), h=num(h), stage=stage or "")
+    if not node:
+        return {"ok": False, "error": "加不进去"}
+    return {"ok": True, "node": node}
+
+
+def op_nodeParams(root: str, pid: str, node_id: str, params: dict | None = None) -> dict:
+    """
+    改一个节点的 params（工作台的 skip/names 这类）。
+
+    只合并传入的键，不整份覆盖 —— 前端每改一个输入框只传那一个字段，
+    整份覆盖会把别的字段冲掉。
+    """
+    cfg, projlib, store = _bootstrap(root)
+    proj = projlib.load(pid)
+    if not proj:
+        return {"ok": False, "error": "项目不存在"}
+    node = next((n for n in proj.get("nodes") or [] if n.get("id") == node_id), None)
+    if not node:
+        return {"ok": False, "error": "没有这个节点"}
+    p = node.get("params")
+    if not isinstance(p, dict):
+        p = {}
+    for k, v in (params or {}).items():
+        if v in (None, ""):
+            p.pop(k, None)
+        else:
+            p[str(k)] = v
+    node["params"] = p
+    projlib.save(proj)
+    return {"ok": True, "params": p}
+
+
+def op_workbenchRun(root: str, pid: str, node_id: str) -> dict:
+    """
+    执行一个工作台节点。
+
+    现在的活只有一种：拆图（split）。它**不调模型、不花钱**，纯几何。
+    结果落成素材，作为新节点出现在卡片右侧并连回卡片 ——
+    和生图结果的摆放规则一致（ADR-0008：结果连回操作）。
+    """
+    cfg, projlib, store = _bootstrap(root)
+    import split as splitlib
+
+    proj = projlib.load(pid)
+    if not proj:
+        return {"ok": False, "error": "项目不存在"}
+
+    node = next((n for n in proj.get("nodes") or [] if n.get("id") == node_id), None)
+    if not node:
+        return {"ok": False, "error": "没有这个节点"}
+
+    import nodetypes
+    if nodetypes.infer(node) != "workbench":
+        return {"ok": False, "error": "这不是工作台节点"}
+
+    params = dict(node.get("params") or {})
+    op = str(params.get("op") or "")
+    if op != "split":
+        return {"ok": False, "error": f"这个工作台还不能运行：{op or '(未设置)'}"}
+
+    # 源图：优先用连进来的第一张（连线顺序 = 参考图位次）
+    src_id = ""
+    for e in proj.get("edges") or []:
+        if e.get("to") == node_id:
+            src_id = str(e.get("from") or "")
+            if src_id:
+                break
+    src_node = next((n for n in proj.get("nodes") or [] if n.get("id") == src_id), None)
+    aid = (src_node or {}).get("assetId") or ""
+    if not aid:
+        return {"ok": False, "error": "工作台还没有连入图片：把图片右侧的圆点拖到这张卡片上"}
+
+    urls = _asset_url_map(store)
+    rel = urls.get(aid, "")
+    full = os.path.join(root, *rel.split("/")) if rel else ""
+    if not rel or not os.path.exists(full):
+        return {"ok": False, "error": f"找不到源图：{aid}"}
+
+    try:
+        im = splitlib.load(full)
+    except Exception as e:
+        return {"ok": False, "error": f"读不了这张图：{e}"}
+
+    try:
+        r = splitlib.split_pieces(im, skip=int(params.get("skip") or 0),
+                                  want_total=int(params.get("want") or 0))
+    except Exception as e:
+        return {"ok": False, "error": f"拆图失败：{type(e).__name__}: {e}"}
+    if not r.get("ok"):
+        return r
+
+    pieces = r.get("pieces") or []
+    if not pieces:
+        return {"ok": False, "error": "一块都没拆出来（是不是选错图了？）"}
+
+    names = [s.strip() for s in str(params.get("names") or "").split(",") if s.strip()]
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    gen_dir = os.path.join(root, "assets", "generated")
+    os.makedirs(gen_dir, exist_ok=True)
+    src_name = os.path.basename(full)
+
+    made = []
+    for k, piece in enumerate(pieces):
+        cw, ch = piece["image"].size
+        name = names[k] if k < len(names) else "角色%d" % (k + 1)
+        fp = splitlib.save_piece(piece["image"], gen_dir, "sheet-split", name, stamp)
+        stem = os.path.splitext(os.path.basename(fp))[0]
+        try:
+            with open(os.path.join(gen_dir, stem + ".json"), "w", encoding="utf-8") as fh:
+                json.dump({
+                    "kind": "generated", "name": name, "category": "角色单体",
+                    "state": "待定", "size": "%dx%d" % (cw, ch),
+                    "note": "从 %s 拆出（第 %d 个）" % (src_name, piece["index"]),
+                    "recipe": "sheet-split", "preset": name,
+                    "prompt": "", "model": "—",
+                    "source": os.path.relpath(full, root).replace("\\", "/"),
+                    "created": stamp,
+                }, fh, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+        made.append({"file": "assets/generated/" + os.path.basename(fp),
+                     "name": name, "w": cw, "h": ch})
+
+    # 重新扫盘拿 assetId（不猜，和生图那条路一致）
+    # 注意方向：_asset_url_map 是 assetId → url，这里要反过来查。
+    aid_by_url = {v: k for k, v in _asset_url_map(store).items()}
+    nw, nh = _fit_size(cw / float(ch) if ch else 1.0, 200.0)
+    card_x = float(node.get("x") or 0)
+    card_y = float(node.get("y") or 0)
+    card_w = float(node.get("w") or 300)
+    card_h = float(node.get("h") or 240)
+
+    added = []
+    for i, m in enumerate(made):
+        new_aid = aid_by_url.get(m["file"], "")
+        if not new_aid:
+            continue
+        nx = round(card_x + card_w + 40, 1)
+        ny = round(card_y + i * (nh + 24), 1)
+        child = projlib.add_node(pid, new_aid, x=nx, y=ny, w=nw, h=nh,
+                                 stage=node.get("stage") or "draft")
+        if not child:
+            continue
+        projlib.set_node_name(pid, child["id"], m["name"])
+        projlib.add_edge(pid, node_id, child["id"])
+        _ensure_thumb(root, m["file"])
+        added.append({"id": child["id"], "assetId": new_aid, "file": m["file"],
+                      "name": m["name"], "x": nx, "y": ny, "w": nw, "h": nh})
+
+    if not added:
+        return {"ok": False, "error": "拆出来了但没能放上画布（素材索引没跟上）"}
+
+    return {"ok": True, "added": added, "canvas": r.get("canvas"),
+            "band": r.get("band"), "blocks": r.get("blocks"),
+            "count": len(added), "skip": int(params.get("skip") or 0)}
+
+
 # ----------------------------------------------------------------------
 OPS = {
     "projects": op_projects,
@@ -814,11 +1116,18 @@ OPS = {
     "recipes": op_recipes,
     "generated": op_generated,
     "assets": op_assets,
+    "assetUpdate": op_assetUpdate,
+    "assetDelete": op_assetDelete,
+    "assetUsedIn": op_assetUsedIn,
     "config": op_config,
     "configSave": op_configSave,
     "fetchModels": op_fetchModels,
     "llmSave": op_llmSave,
     "setMock": op_setMock,
+    "nodeTypes": op_nodeTypes,
+    "nodeAdd": op_nodeAdd,
+    "nodeParams": op_nodeParams,
+    "workbenchRun": op_workbenchRun,
 }
 
 
@@ -882,7 +1191,17 @@ def dispatch(req: dict) -> dict:
     try:
         return fn(root, **args)
     except TypeError as e:
-        return {"ok": False, "error": f"参数不对（{op}）: {e}"}
+        """
+        这个分支最常见的原因不是"前端传错了"，而是**worker 跑的是旧代码**。
+
+        worker 是常驻进程：改了 studio.py 之后，不重启插件它还在跑旧的，
+        新加的 op 会说"不认识 op"，改了签名会说"unexpected keyword argument"。
+        两层含义都写出来，省得下一轮又对着"参数不对"猜半天。
+        """
+        return {"ok": False,
+                "error": f"参数不对（{op}）: {e}",
+                "hint": "如果刚更新过插件：在插件管理里关掉再打开，"
+                        "让常驻 Python worker 换新代码，然后刷新页面"}
     except Exception as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}",
                 "traceback": traceback.format_exc()[-900:]}

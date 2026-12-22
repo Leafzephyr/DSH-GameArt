@@ -24,6 +24,11 @@ DATA = ROOT / "data" / "projects"
 
 SAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
+try:                     # 插件里 src/ 在 sys.path 上；单独跑时同目录也能找到
+    import nodetypes
+except Exception:        # noqa: BLE001 —— 类型表缺失不该让整个项目库打不开
+    nodetypes = None
+
 # ----------------------------------------------------------------------
 # 阶段分组（stage）
 #
@@ -149,6 +154,15 @@ def ensure_zones(proj: dict) -> dict:
             migrate_legacy(n)
     except Exception:
         pass
+
+    # 节点：补类型（老数据没有 type 字段）
+    #
+    # 只补在内存里，不在这里写盘 —— 少一次"迁移脚本跑一半"的风险。
+    # 项目下次因为别的原因存盘时 type 自然落下去（幂等）。
+    if nodetypes is not None:
+        for n in proj.get("nodes") or []:
+            nodetypes.normalize(n)
+
     return proj
 
 
@@ -296,6 +310,7 @@ def add_node(pid: str, asset_id: str, x: float | None = None, y: float | None = 
 
     node = {
         "id": _new_node_id(proj),
+        "type": "asset",
         "assetId": asset_id,
         "kind": kind,
         "stage": st,
@@ -305,6 +320,9 @@ def add_node(pid: str, asset_id: str, x: float | None = None, y: float | None = 
     }
     if extra:
         node.update(extra)
+        # extra 可能改了 kind（例如历史调用方传 kind="group"）—— 类型跟着走
+        if nodetypes is not None:
+            node["type"] = nodetypes.infer(node)
     proj["nodes"].append(node)
     save(proj)
     return node
@@ -322,6 +340,7 @@ def add_recipe_card(pid: str, recipe: str = "", preset: str = "",
         y = fy if y is None else y
     node = {
         "id": _new_node_id(proj),
+        "type": "recipe",
         "kind": "recipe",
         "assetId": "",
         "x": round(x, 1), "y": round(y, 1),
@@ -620,6 +639,7 @@ def add_gen_card(pid: str, x: float | None = None, y: float | None = None,
     c = cfg or {}
     node = {
         "id": _new_node_id(proj),
+        "type": "gen",
         "kind": "gen",
         "assetId": "",
         "stage": DEFAULT_STAGE,
@@ -634,6 +654,65 @@ def add_gen_card(pid: str, x: float | None = None, y: float | None = None,
             "n": int(c.get("n") or 1),
         },
     }
+    proj["nodes"].append(node)
+    save(proj)
+    return node
+
+
+def add_typed_node(pid: str, ntype: str = "asset", params: dict | None = None,
+                   asset_id: str = "", x: float | None = None,
+                   y: float | None = None, w: float | None = None,
+                   h: float | None = None, stage: str = "",
+                   name: str = "") -> dict | None:
+    """
+    按**类型**加一个节点（类型表见 src/nodetypes.py）。
+
+    为什么单独一条而不是让 add_node 收 type：
+        add_node 的语义是"把一份素材放上画布"，它有比例纠正、assetId 必填
+        这些只对图片成立的规矩。新类型（工作台/分组）没有素材，
+        混进同一条会让那条路多出一堆 if。
+
+    只做"把记录写对"这一件事，具体执行（例如拆图）由 studio 那边的 op 负责。
+    """
+    proj = load(pid)
+    if not proj:
+        return None
+
+    tp = (nodetypes.get(ntype) if nodetypes is not None else None) or {}
+    if not tp:
+        return None
+    dw, dh = tp.get("default_size") or (220.0, 220.0)
+    w = float(w if w is not None else dw)
+    h = float(h if h is not None else dh)
+
+    st = stage if stage in STAGE_IDS else DEFAULT_STAGE
+    if x is None or y is None:
+        fx, fy = free_spot(proj, w, h or 160)
+        x = fx if x is None else x
+        y = fy if y is None else y
+
+    field = tp.get("params_field") or "params"
+    node = {
+        "id": _new_node_id(proj),
+        "type": ntype,
+        # kind 是历史字段，前端旧代码按它分支；新类型给个对应值，别让旧代码炸
+        "kind": {"asset": "image", "gen": "gen", "workbench": "work",
+                 "group": "group"}.get(ntype, ntype),
+        "assetId": asset_id or "",
+        "stage": st,
+        "x": round(x, 1), "y": round(y, 1),
+        "w": round(w, 1), "h": round(h, 1),
+    }
+    if ntype in ("asset", "gen", "recipe"):
+        try:
+            from archive import normalize
+            node["archive"] = normalize(None)
+        except Exception:
+            node["archive"] = {}
+    if field in ("params", "cfg"):
+        node[field] = dict(params or {})
+    if name:
+        node["name"] = str(name)[:60]
     proj["nodes"].append(node)
     save(proj)
     return node
@@ -662,6 +741,7 @@ def clone_node(pid: str, node_id: str, dx: float = 60, dy: float = 60) -> dict |
         return None
 
     kind = src.get("kind") or "image"
+    ntype = (nodetypes.infer(src) if nodetypes is not None else "asset")
     x = float(src.get("x") or 0) + dx
     y = float(src.get("y") or 0) + dy
     w = float(src.get("w") or GEN_W)
@@ -669,6 +749,12 @@ def clone_node(pid: str, node_id: str, dx: float = 60, dy: float = 60) -> dict |
 
     if kind == "gen":
         new = add_gen_card(pid, x=x, y=y, cfg=dict(src.get("cfg") or {}), w=w, h=h)
+    elif ntype in ("workbench", "group"):
+        # 工作台/分组：参数一起复制，否则复制出来的卡片是空壳
+        new = add_typed_node(pid, ntype,
+                             params=json.loads(json.dumps(src.get("params") or {})),
+                             x=x, y=y, w=w, h=h,
+                             stage=src.get("stage") or DEFAULT_STAGE)
     else:
         new = add_node(pid, src.get("assetId") or "", x=x, y=y, w=w, h=h,
                        kind=kind, stage=src.get("stage") or DEFAULT_STAGE,
@@ -680,7 +766,7 @@ def clone_node(pid: str, node_id: str, dx: float = 60, dy: float = 60) -> dict |
         new["name"] = src["name"]
 
     # 卡片：把连进来的线也复制一份，顺序保持在前面
-    if kind == "gen":
+    if kind == "gen" or ntype in ("workbench", "group"):
         for e in proj.get("edges") or []:
             if e.get("to") == node_id:
                 add_edge(pid, e.get("from"), new["id"])
