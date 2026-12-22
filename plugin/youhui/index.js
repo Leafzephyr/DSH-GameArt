@@ -11,6 +11,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { existsSync, mkdirSync } from 'node:fs'
 
 export const name = 'dsh-youhui'
 
@@ -22,7 +23,8 @@ export const inject = ['tools']
  */
 export const Config = z.object({
   projectRoot: z.string().default('')
-    .description('项目目录（含 recipes/ 和 assets/）。留空则用插件位置往上两级。'),
+    .description('项目目录（放 data/、assets/、config/）。留空则自动选：'
+      + '从仓库目录装的用仓库根，从 npm 装的用 ~/.dsh/youhui。'),
   pythonPath: z.string().default('')
     .description('Python 解释器。留空用 PATH 里的 python；提示启动失败时填绝对路径。'),
   defaultMock: z.boolean().default(false)
@@ -43,9 +45,34 @@ function textContent(text) {
    op 清单由 worker 自报（studio.py 的 OPS 是唯一真相），这里不再手抄。 */
 import { makeBridge } from './lib/bridge.js'
 
-/** 默认项目目录：插件装在 <project>/plugin/youhui 下时，往上两级就是项目根 */
+/**
+ * 默认项目目录。
+ *
+ * 两种安装方式，数据该放的地方不一样：
+ *   ① 从仓库目录装（`link:<repo>/plugin/youhui`）—— 往上两级就是仓库根，
+ *      src/、assets/ 都在那儿，用户就是想让数据待在仓库里。
+ *   ② 从 npm 装（`node_modules/dsh-youhui`）—— **不能**往上两级，
+ *      那是 node_modules，写进去等于往别人的依赖树里扔数据，升级时还会没。
+ *      这时候放 `~/.dsh/youhui`，干净、可备份、升级不丢。
+ *
+ * 判据用"这一层像不像一个项目根"，而不是"插件从哪装的" ——
+ * 后者要看包管理器，前者只要看目录里有什么。
+ */
 function defaultRoot() {
-  return resolve(HERE, '..', '..')
+  const up2 = resolve(HERE, '..', '..')
+  if (existsSync(join(up2, 'src')) || existsSync(join(up2, 'assets'))) return up2
+
+  const home = process.env.USERPROFILE || process.env.HOME || up2
+  return join(home, '.dsh', 'youhui')
+}
+
+/** 数据目录第一次用的时候要存在，不然每个 op 都会报"目录不存在" */
+function ensureRoot(dir) {
+  for (const d of ['data/projects', 'assets/generated', 'assets/library',
+                   'assets/thumbs', 'config']) {
+    try { mkdirSync(join(dir, ...d.split('/')), { recursive: true }) } catch { /* 只读环境就算了 */ }
+  }
+  return dir
 }
 
 /** 读一个配置字段，兼容 schemastery 的 .get() 形态和普通值 */
@@ -59,8 +86,8 @@ function cfgValue(config, key, fallback) {
 
 function resolveRoot(config) {
   const raw = String(cfgValue(config, 'projectRoot', '') || '').trim()
-  if (raw) return isAbsolute(raw) ? raw : resolve(raw)
-  return defaultRoot()
+  if (raw) return ensureRoot(isAbsolute(raw) ? raw : resolve(raw))
+  return ensureRoot(defaultRoot())
 }
 
 function resolvePython(config) {

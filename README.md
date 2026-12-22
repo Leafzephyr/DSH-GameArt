@@ -50,9 +50,28 @@
 pip install -r requirements.txt
 ```
 
-**2. 把插件挂进 DSH**
+**2. 把插件装进 DSH（两种方式）**
 
-DSH 的插件是通过 profile 的 `dependencies` 登记的，指向插件目录即可（`link:` 表示本地目录链接）：
+**方式 A：从 npm 装（推荐）**
+
+DSH → 插件 → 添加插件 → 填包名：
+
+```
+@leafzephyr/dsh-youhui
+```
+
+或者命令行：
+
+```bash
+dsh plugin add @leafzephyr/dsh-youhui
+```
+
+装完重启 DSH，右侧栏会出现「游绘」。
+这样装的好处是**插件管理里能看到新版本提示**。
+
+**方式 B：从本仓库装（想改代码时用）**
+
+DSH 的插件是通过 profile 的 `dependencies` 登记的，`link:` 指向插件目录：
 
 ```json
 {
@@ -62,10 +81,11 @@ DSH 的插件是通过 profile 的 `dependencies` 登记的，指向插件目录
 }
 ```
 
-改完重启 DSH。右侧栏会出现「游绘」。
+这种装法**不会**有版本更新提示（本地目录没有版本可比）。
 
-> **也可以走界面**：DSH → 插件 → 添加插件 → 填本仓库地址或本地目录。
-> 注意它要能识别出 `plugin/youhui` 这一层是插件包（含 `package.json` 与 `cordis.patch.yml`）。
+> 两种装法的数据位置不同：方式 B 的数据留在仓库目录里；方式 A 的数据在
+> `~/.dsh/youhui/`（因为 `node_modules` 不该写用户数据）。
+> 换装法前先把 `data/`、`assets/`、`config/` 拷过去。
 
 **3. 配生图服务**
 

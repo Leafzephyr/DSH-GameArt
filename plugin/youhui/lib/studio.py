@@ -20,9 +20,23 @@ import traceback
 
 
 def _bootstrap(root: str):
-    src = os.path.join(root, "src")
-    if src not in sys.path:
-        sys.path.insert(0, src)
+    """
+    把 Python 业务代码挂上 import 路径。
+
+    两个来源，顺序有意义：
+      ① ``<root>/src``  —— 从仓库目录装的时候用它（改一行就生效，开发时就是这个）
+      ② ``<插件>/lib/py`` —— 从 npm 装的时候用它（代码随包走，不依赖外部仓库）
+
+    顺序不能反：仓库里两处都有时，用户改的是 ①，得让它赢。
+    """
+    from_repo = os.path.join(root, "src")
+    bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "py")
+
+    if os.path.isdir(from_repo) and from_repo not in sys.path:
+        sys.path.insert(0, from_repo)          # 仓库里的优先
+    if os.path.isdir(bundled) and bundled not in sys.path:
+        sys.path.append(bundled)               # 包内自带的兜底
+
     import config as cfg
     import projects as projlib
     import store
