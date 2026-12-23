@@ -3,7 +3,7 @@
 <p align="center"><a href="./README.md">中文</a> | <strong>English</strong></p>
 
 [![npm](https://img.shields.io/npm/v/@leafzephyr/dsh-youhui.svg)](https://www.npmjs.com/package/@leafzephyr/dsh-youhui)
-[![license](https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-orange.svg)](NOTICE.md)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 An **infinite canvas** inside [DeepSeek Harness](https://deepseek.com): arrange art,
 compare it, and keep the provenance of every image.
@@ -70,9 +70,14 @@ It is pure geometry: no model call, no cost.
 
 ## License
 
-**PolyForm Shield 1.0.0** — use it for anything, including commercial projects.
-What you may not do is ship a competing product built from it (a rebrand, a paid copy,
-or a look-alike tool — even one given away free).
+**MIT** — use it for anything, including commercial work. The only requirement is that the
+copyright notice stays in place when you redistribute it.
+
+- ✅ Personal, team and commercial use — no permission needed
+- ✅ Modify it; you do not have to publish your changes
+- ✅ Assets you make with it are yours
+- ❗ Keep the copyright notice when you redistribute
+- ❌ Removing the author and shipping it as your own original work is plagiarism, not use
 
 See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) (Chinese explanation).
 

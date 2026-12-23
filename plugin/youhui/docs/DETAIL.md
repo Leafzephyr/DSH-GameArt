@@ -93,7 +93,6 @@ youhui_generate { recipe: "example-hero", preset: "示例角色A", params: { ar:
 
 ## 许可
 
-PolyForm Shield 1.0.0 —— 任何用途都能用（含商业项目），
-但不能拿它去做与作者竞争的产品（出售、换壳、功能相同的同类工具，免费提供也算）。
+MIT —— 可以自由使用、修改、分发（含商业项目），唯一要求是保留版权声明。
 
 正式条款见仓库根 [LICENSE](../../../LICENSE)，中文说明见 [NOTICE.md](../../../NOTICE.md)。

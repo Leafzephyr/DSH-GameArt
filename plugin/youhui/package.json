@@ -4,7 +4,7 @@
   "type": "module",
   "description": "游绘 · 面向 2D 游戏美术的 DSH 画布插件：参考图连线生图、素材管理、档案追溯",
   "author": "Leafzephyr",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Leafzephyr/DSH-GameArt.git"

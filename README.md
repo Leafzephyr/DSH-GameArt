@@ -3,7 +3,7 @@
 <p align="center"><strong>中文</strong> | <a href="./README.en.md">English</a></p>
 
 [![npm](https://img.shields.io/npm/v/@leafzephyr/dsh-youhui.svg)](https://www.npmjs.com/package/@leafzephyr/dsh-youhui)
-[![license](https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-orange.svg)](NOTICE.md)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 一个 **DSH 内置画布**。给 2D 游戏美术用来摆图、比图、留着每张图怎么来的。
 
@@ -218,19 +218,16 @@ assets/thumbs/             缩略图（自动生成，可删）
 
 ## 许可
 
-**PolyForm Shield 1.0.0** —— **随便用，别拿它去做一个跟作者抢生意的产品。**
-
-中文说明见 [NOTICE.md](NOTICE.md)，正式条款见 [LICENSE](LICENSE)。
+**MIT** —— 和大多数开源项目一样：**随便用，保留我的署名。**
 
 | | |
 | --- | --- |
-| ✅ 任何用途使用 | 包括商业游戏项目的美术管线 |
-| ✅ 产出的资产归你 | 用它画的图随便商用，许可证不管产出物 |
+| ✅ 个人、团队、商业项目都能用 | 不需要问作者 |
 | ✅ 可以改 | 改完不必开源 |
-| ❌ 换壳当自己的产品 | 改名、换作者、重新包装后对外提供 |
-| ❌ 拿它卖钱 | 出售、做成订阅或付费服务 |
-| ❌ 做竞争产品 | 功能相同的画布/插件/工具，**免费提供也算** |
+| ✅ 产出的资产归你 | 用它画的图跟这个许可证无关 |
+| ❗ 保留版权声明 | 分发时别删掉 `LICENSE` 里的作者信息 |
+| ❌ 删署名、改名冒充 | 那不是"使用了"，是抄袭 |
 
-判据一句话：**你是在用它干活，还是在拿它当产品跟作者竞争。**
+正式条款见 [LICENSE](LICENSE)，中文说明见 [NOTICE.md](NOTICE.md)。
 
 **注意**：许可证只覆盖代码，**不涵盖**你自己放进去的美术素材 —— 那些图的版权归各自作者。
