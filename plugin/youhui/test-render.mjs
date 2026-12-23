@@ -476,7 +476,7 @@ const WB_TYPES = [{
   id: 'workbench', title: '工作台',
   ops: [
     {
-      id: 'split', title: '拆图', needs: 1, produces: true, run: '拆图',
+      id: 'split', title: '拆图', needs: 1, run: '拆图',
       hint: '把设定稿按角色切开：纯几何，不调模型、不花钱。',
       runHint: '按角色切开',
       params: [
@@ -486,18 +486,9 @@ const WB_TYPES = [{
           placeholder: '角色1,角色2（可空）', maxLength: 200 },
       ],
     },
-    {
-      id: 'compare', title: '对比', needs: 2, produces: false,
-      hint: '把连进来的两张图并排看，或者叠在一起看差异。不调模型、不花钱。',
-      params: [
-        { key: 'mode', label: '看法', type: 'select', default: 'side',
-          options: [{ value: 'side', label: '并排' },
-                    { value: 'stack', label: '叠放' }] },
-        { key: 'opacity', label: '上层透明度', type: 'number', min: 0, max: 100,
-          step: 5, suffix: '%', default: 50 },
-      ],
-    },
   ],
+}, {
+  id: 'group', title: '分组', hint: '只装别人，不产东西。',
 }]
 
 // ---------- 工作台卡片：拆图（有运行按钮那种）----------
@@ -565,12 +556,86 @@ console.log('\n— 工作台卡片（拆图）—')
   }
 }
 
-// ---------- 工作台卡片：对比（只看不产出那种，验证通用渲染）----------
-console.log('\n— 工作台卡片（对比 / 只读）—')
+// ---------- 分组容器 ----------
+console.log('\n— 分组容器 —')
 {
-  const rpcC = { call: async () => ({ ok: true, value: {} }) }
-  const C = mod.__makeCanvas(React, rpcC, async () => ({}))
-  const props = { mode: 'panel', pid: 'p1', rpc: rpcC, onClose: noop,
+  const { __nodesInGroup: nodesInGroup, __boxHolds: boxHolds } = mod
+
+  // 1) 纯函数：归属靠"节点中心是否在框里"
+  const g = { id: 'g1', type: 'group', x: 0, y: 0, w: 400, h: 300 }
+  const inside = { id: 'a', type: 'asset', x: 100, y: 100, w: 100, h: 100 }
+  // 横跨右边界（x 到 440），但中心 390 仍在框内
+  const straddle = { id: 'b', type: 'asset', x: 340, y: 100, w: 100, h: 100 }
+  const outside = { id: 'c', type: 'asset', x: 600, y: 100, w: 100, h: 100 }
+  const otherGroup = { id: 'g2', type: 'group', x: 10, y: 10, w: 100, h: 100 }
+  const kids = nodesInGroup(g, [g, inside, straddle, outside, otherGroup])
+  const pure = [
+    ['中心在框里算归属', boxHolds(g, inside) === true],
+    // 横跨边界但中心还在框里 → 算在里面（比"必须完全包含"好用）
+    ['中心在框里就算，跨边也算', boxHolds(g, straddle) === true],
+    ['框外的节点不算', boxHolds(g, outside) === false],
+    ['自己不算自己的成员', !kids.some((n) => n.id === 'g1')],
+    ['分组不套分组', !kids.some((n) => n.id === 'g2')],
+    ['成员数正确', kids.length === 2],
+  ]
+  let bad = 0
+  for (const [name, okOne] of pure) {
+    if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
+  }
+  if (!bad) console.log(`  ✓ 归属判定 ${pure.length}/${pure.length} 项（按中心点，跨边算在内）`)
+  failed += bad
+
+  /* 2) Ctrl+G 打组用的包围盒：必须真的包住所有节点，且不许压标题 */
+  const { __unionBox: unionBox } = mod
+  const boxPure = []
+  {
+    const list = [
+      { x: 100, y: 100, w: 200, h: 150 },
+      { x: 400, y: 300, w: 100, h: 100 },
+      { x: 120, y: 600, w: 300, h: 200 },
+    ]
+    const b = unionBox(list)
+    const holdsAll = list.every((n) => n.x >= b.x && n.y >= b.y
+      && n.x + n.w <= b.x + b.w && n.y + n.h <= b.y + b.h)
+    boxPure.push(['包住所有选中节点', holdsAll])
+    // 顶部留白必须大于其余三边（标题画在框外上方）
+    const padTop = Math.min(...list.map((n) => n.y)) - b.y
+    const padLeft = Math.min(...list.map((n) => n.x)) - b.x
+    boxPure.push(['顶部留白 > 侧边留白（给标题）', padTop > padLeft])
+    boxPure.push(['尺寸是正数', b.w > 0 && b.h > 0])
+    boxPure.push(['空输入返回 null', unionBox([]) === null])
+    // 自定留白
+    const b2 = unionBox([{ x: 0, y: 0, w: 100, h: 100 }],
+      { side: 0, top: 0, bottom: 0 })
+    boxPure.push(['留白可覆盖', b2.x === 0 && b2.y === 0 && b2.w === 100])
+  }
+  let badBox = 0
+  for (const [name, okOne] of boxPure) {
+    if (!okOne) { badBox++; console.error(`  ✗ ${name}`) }
+  }
+  if (!badBox) console.log(`  ✓ 打组包围盒 ${boxPure.length}/${boxPure.length} 项`)
+  failed += badBox
+
+  // Ctrl+G 接线：快捷键要真的绑上，并且只对有选中时生效
+  const srcG = readFileSync(join(HERE, 'client.js'), 'utf-8')
+  const wired = [
+    ['绑了 Ctrl+G', /mod && e\.code === 'KeyG'/.test(srcG)],
+    ['打组调 groupSelected', /groupSelected\(sel\)/.test(srcG)],
+    ['排除分组自身（不嵌套）',
+      /filter\(\(n\) => \(n\.type \|\| 'asset'\) !== 'group'\)/.test(srcG)],
+    ['右键菜单也有打组入口', srcG.includes('打成一组（')],
+  ]
+  let badW = 0
+  for (const [name, okOne] of wired) {
+    if (!okOne) { badW++; console.error(`  ✗ ${name}`) }
+  }
+  if (!badW) console.log(`  ✓ 打组接线 ${wired.length}/${wired.length} 项`)
+  failed += badW
+
+  // 2) 渲染：分组画在内容之前、没有端口、标题可读
+  const rpcG = { call: async () => ({ ok: true, value: {} }) }
+  const C = mod.__makeCanvas(React, rpcG, async () => ({}))
+  const props = { mode: 'panel', pid: 'p1', rpc: rpcG, onClose: noop,
     nodeTypes: WB_TYPES }
   const renderVia = (Comp, pr) =>
     expand({ $$el: true, type: Comp, props: pr, children: [] })
@@ -578,69 +643,167 @@ console.log('\n— 工作台卡片（对比 / 只读）—')
   states.length = 0
   try { renderVia(C, props) } catch (e) {
     failed++
-    console.error(`  ✗ 对比 首遍: ${e.constructor.name}: ${e.message}`)
+    console.error(`  ✗ 分组 首遍: ${e.constructor.name}: ${e.message}`)
   }
-
   const nodeIdx = states.findIndex((v) => v === null)
   if (nodeIdx < 0) {
     failed++
     console.error('  ✗ 找不到 nodes 槽位')
   } else {
-    states[nodeIdx] = [
-      { id: 'a', path: 'x/a.png', assetId: 'generated/a', kind: 'image',
-        type: 'asset', stage: 'draft', x: 0, y: 0, w: 200, h: 200, aspect: 1 },
-      { id: 'b', path: 'x/b.png', assetId: 'generated/b', kind: 'image',
-        type: 'asset', stage: 'draft', x: 40, y: 0, w: 200, h: 200, aspect: 1 },
-      { id: 'w2', path: '', assetId: '', kind: 'work', type: 'workbench',
-        stage: 'draft', x: 320, y: 40, w: 320, h: 280,
-        params: { op: 'compare', mode: 'stack', opacity: 40 } },
-    ]
-    const empties = states
-      .map((v, i) => [v, i])
-      .filter(([v]) => Array.isArray(v) && v.length === 0)
-      .map(([, i]) => i)
-    const edgesIdx = empties[2]
-    if (edgesIdx !== undefined) {
-      states[edgesIdx] = [
-        { id: 'e1', from: 'a', to: 'w2' },
-        { id: 'e2', from: 'b', to: 'w2' },
-      ]
-    }
-    // 缩略图缓存：第一把"空对象"槽位就是 srcs
-    const srcsIdx = states.findIndex((v) => v && typeof v === 'object'
-      && !Array.isArray(v) && Object.keys(v).length === 0)
-    if (srcsIdx >= 0) {
-      states[srcsIdx] = {
-        'x/a.png': 'data:image/png;base64,iVBORw0KGgo=',
-        'x/b.png': 'data:image/png;base64,iVBORw0KGgo=',
-      }
+    const IMG = { id: 'a', path: 'x/a.png', assetId: 'generated/a', kind: 'image',
+      type: 'asset', stage: 'draft', x: 60, y: 60, w: 200, h: 200, aspect: 1 }
+    const GRP = { id: 'g1', path: '', assetId: '', kind: 'group', type: 'group',
+      stage: 'draft', x: 0, y: 0, w: 500, h: 400, name: '封面组' }
+
+    /* 渲染出来的树里含 CSS 文本（`.yc-node{...}`），所以**不能用绝对计数**断言
+       "只有 1 个端口" —— 会数进选择器。改成**差分**：加一个分组前后，
+       端口数与 <img> 数必须不变。这比数绝对值更贴近"分组不产端口、不出图"。 */
+    const renderWith = (list) => {
+      states.length = 0
+      try { renderVia(C, props) } catch { /* 首遍只为拿到 hook 槽位 */ }
+      const idx = states.findIndex((v) => v === null)
+      if (idx >= 0) states[idx] = list
+      states.forEach((v, i) => {
+        if (v && typeof v === 'object' && !Array.isArray(v)
+          && Object.keys(v).length === 0) {
+          states[i] = { 'x/a.png': 'data:image/png;base64,iVBORw0KGgo=' }
+        }
+      })
+      const flat = JSON.stringify(renderVia(C, props))
+      return { flat, count: (s) => flat.split(s).length - 1 }
     }
 
     try {
-      const tree = renderVia(C, props)
-      const flat = JSON.stringify(tree)
+      const only = renderWith([IMG])
+      const both = renderWith([GRP, IMG])
       const checks = [
-        ['标题「对比」来自声明', flat.includes('对比')],
-        ['说明来自声明', flat.includes('不调模型')],
-        ['连入 2 张', flat.includes('连入 2 张')],
-        ['叠放模式生效（prev stack）', flat.includes('prev stack')],
-        ['透明度回填 40', flat.includes('"opacity":0.4') || flat.includes('opacity:0.4')],
-        ['下拉选项来自声明', flat.includes('并排') && flat.includes('叠放')],
-        ['只读工作台没有运行按钮', !flat.includes('运行中…')
-          && !/}, "(对比|运行)"/.test(flat)],
-        ['预览区有 img', (flat.split('"img"').length - 1) >= 2],
+        ['分组节点渲染出来了', both.flat.includes('grpname')],
+        ['标题显示', both.flat.includes('封面组')],
+        ['加分组不增加端口', both.count('yc-port') === only.count('yc-port')],
+        ['加分组不增加 <img>', both.count('"img"') === only.count('"img"')],
+        ['分组画在图片之前', both.flat.indexOf('grpname') < both.flat.indexOf('"img"')],
       ]
-      let bad = 0
+      let b2 = 0
       for (const [name, okOne] of checks) {
-        if (!okOne) { bad++; console.error(`  ✗ ${name} 没渲染`) }
+        if (!okOne) {
+          b2++
+          console.error(`  ✗ ${name} 没渲染`
+            + `  [port=${both.count('yc-port')}/${only.count('yc-port')}`
+            + ` img=${both.count('"img"')}/${only.count('"img"')}]`)
+        }
       }
-      if (bad) failed += bad
-      else console.log(`  ✓ 对比卡片 ${checks.length}/${checks.length} 项（通用渲染，无写死文案）`)
+      if (b2) failed += b2
+      else console.log(`  ✓ 分组渲染 ${checks.length}/${checks.length} 项`)
     } catch (e) {
       failed++
-      console.error(`  ✗ 对比: ${e.constructor.name}: ${e.message}`)
+      console.error(`  ✗ 分组渲染: ${e.constructor.name}: ${e.message}`)
     }
   }
+}
+
+// ---------- 拖动流畅性：合帧 + 不用 left/top ----------
+console.log('\n— 拖动性能 —')
+
+// ---------- 视频/音频卡片：点一下就播，不用双击 ----------
+console.log('\n— 媒体卡片 —')
+{
+  const srcM = readFileSync(join(HERE, 'client.js'), 'utf-8')
+  const media = [
+    ['卡片上有播放按钮', /className: 'playbtn'/.test(srcM)],
+    ['点了才取字节（不预取）', /const playMedia = async \(n\)/.test(srcM)
+      && /call\(rpc, 'media', \{ path: n\.path \}\)/.test(srcM)],
+    ['用 blob URL 不用 dataURL', /URL\.createObjectURL/.test(srcM)],
+    ['关掉时释放 blob', /URL\.revokeObjectURL/.test(srcM)],
+    ['拿到真实宽高后纠正卡片比例', /onLoadedMetadata: \(e\) => \{[\s\S]{0,200}fixMediaAspect/
+      .test(srcM)],
+    ['比例写回后端', /moves: \[\{ nodeId: n\.id, w, h, aspect: asp \}\]/.test(srcM)],
+    // 播放器会吃掉鼠标事件，所以拖动条单独留一条
+    ['播放时顶部有拖动条', /className: 'hd2'/.test(srcM)],
+    /* 用户要的是"底下那个原生全屏按钮直接放到最大" —— 所以不能用
+       controlsList 把它关掉；全屏时改成 contain + 黑底（看全画面）。 */
+    ['保留原生全屏按钮', !/nofullscreen/.test(srcM)],
+    ['全屏时看全画面', /video:fullscreen\{object-fit:contain/.test(srcM)],
+    /* 视频卡先显示首帧封面，而不是一片空 */
+    ['视频封面走前端截帧', /const capturePoster = async/.test(srcM)
+      && /videoPoster/.test(srcM)],
+    ['没有封面时兜底占位', /className: 'yc-media ' \+ media \+ \(poster/.test(srcM)],
+    /* 视频铺满整张卡，不留黑边 */
+    ['视频铺满卡片不露黑边', /\.yc-media\.playing video\{position:absolute;inset:0/.test(srcM)],
+  ]
+  let bad = 0
+  for (const [name, okOne] of media) {
+    if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
+  }
+  if (bad) failed += bad
+  else console.log(`  ✓ 媒体卡片 ${media.length}/${media.length} 项（卡片内播放 / 按比例 / blob 释放）`)
+}
+
+// ---------- 快捷键不许抢宿主的键 ----------
+console.log('\n— 快捷键守卫 —')
+{
+  const srcK = readFileSync(join(HERE, 'client.js'), 'utf-8')
+  const guard = [
+    /* 曾真删掉用户刚导入的节点：DSH 对话输入框是 contenteditable，
+       只判断 INPUT/TEXTAREA 漏掉了它，退格被当成"删除选中节点"。 */
+    ['识别 contenteditable', /isContentEditable === true/.test(srcK)],
+    ['识别 role=textbox', /\[role="textbox"\]/.test(srcK)],
+    ['检查当前焦点元素', /const active = document\.activeElement[\s\S]{0,80}editHost\(active\)/.test(srcK)],
+    ['画布没被点过就不抢快捷键', /if \(!canvasHadPointer\.current\) return/.test(srcK)],
+    ['记录鼠标是否点在画布里', /canvasHadPointer\.current = inside/.test(srcK)],
+  ]
+  let bad = 0
+  for (const [name, okOne] of guard) {
+    if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
+  }
+  if (bad) failed += bad
+  else console.log(`  ✓ 快捷键守卫 ${guard.length}/${guard.length} 项（打字时一个键都不拦）`)
+}
+{
+  const srcP = readFileSync(join(HERE, 'client.js'), 'utf-8')
+  const perf = [
+    // mousemove 里只记坐标，算位置交给 rAF
+    ['mousemove 只记坐标', /dragPoint\.current = \{ cx: e\.clientX, cy: e\.clientY/.test(srcP)],
+    ['用 requestAnimationFrame 合帧', /requestAnimationFrame/.test(srcP)
+      && /rafRef\.current = raf\(/.test(srcP)],
+    // 松手必须 flush，否则丢掉最后一段位移
+    ['松手前 flush 最后一帧', /flushDragRef\.current && flushDragRef\.current\(\)/.test(srcP)],
+    // 节点位置用 transform（改 left/top 会触发 layout）
+    ['节点位置用 translate3d', /transform: `translate3d\(\$\{n\.x\}px, \$\{n\.y\}px, 0\)`/.test(srcP)],
+    /* 参考线不能走 state：它的位置拖动中每帧都变，走 state 就等于每帧渲染整棵画布。
+       （用户实测"开着参考线就卡"就是这条。） */
+    ['参考线不走 state', /paintGuides\(gl\)/.test(srcP)
+      && !/setGuides\(/.test(srcP)],
+    ['参考线直接改 DOM', /vEl\.style\.left = \(gv\.pos \* z \+ v\.x\)/.test(srcP)],
+    /* 关键：拖动期间不能 setNodes —— 那正是每帧全量渲染的来源。
+       位置只写 DOM，松手才提交一次。 */
+    ['拖动中不调 setNodes', !/d\.live = live[\s\S]{0,1400}setNodes\(/.test(srcP)],
+    ['拖动直接写节点 transform',
+      /el\.style\.transform = `translate3d\(\$\{p\.x\}px, \$\{p\.y\}px, 0\)`/.test(srcP)],
+    ['连线的线跟着动（改 path d）',
+      /path\.setAttribute\('d', linkPath\(a, b\)\)/.test(srcP)],
+    ['松手时提交一次位置',
+      /d\.live[\s\S]{0,500}nodesRef\.current = committed[\s\S]{0,120}setNodes\(committed\)/.test(srcP)],
+  ]
+  let bad = 0
+  for (const [name, okOne] of perf) {
+    if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
+  }
+  if (bad) failed += bad
+  else console.log(`  ✓ 拖动性能 ${perf.length}/${perf.length} 项（拖动零 React / 参考线走 DOM）`)
+
+  /* 参考线开关：默认开、能关、记住选择，并且关掉时不画也不吸附 */
+  const snapChecks = [
+    ['底栏有参考线开关', srcP.includes("⊹ 参考线")],
+    ['状态存在本机（UI 偏好）', /localStorage\.getItem\('youhui\.snap'\)/.test(srcP)],
+    ['关掉时不画线', /if \(gv && snapRef\.current\)/.test(srcP)],
+    ['关掉时不吸附', /!pt\.alt && snapRef\.current/.test(srcP)],
+  ]
+  let badS = 0
+  for (const [name, okOne] of snapChecks) {
+    if (!okOne) { badS++; console.error(`  ✗ ${name}`) }
+  }
+  if (badS) failed += badS
+  else console.log(`  ✓ 参考线开关 ${snapChecks.length}/${snapChecks.length} 项`)
 }
 
 // ---------- 加节点只有一个入口：双击空白 ----------

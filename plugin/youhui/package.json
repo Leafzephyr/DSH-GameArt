@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-youhui",
-  "version": "0.5.0",
+  "version": "0.6.2",
   "type": "module",
   "description": "游绘 · 面向 2D 游戏美术的 DSH 画布插件：参考图连线生图、素材管理、档案追溯",
   "author": "Leafzephyr",

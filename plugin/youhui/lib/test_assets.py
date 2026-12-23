@@ -10,6 +10,8 @@
   3. 改名 / 改分类 / 改判定 落到档案件（图不动）
   4. 删除：没被画布用 → 真删；被画布用 → 拒绝并列出哪张画布
   5. 案例图（只读）不能改、不能删
+  6. 视频 / 音频 / 文件也能导入，种类判定正确，且不会冒充图片
+  7. 视频/音频/文件不能连到只吃图片的节点上
 """
 from __future__ import annotations
 
@@ -134,6 +136,64 @@ def main() -> int:
         # ---- 隔离：真实仓库不该被动过 ----
         real = Path(ROOT) / "data" / "projects" / "引用测试.json"
         check(not real.exists(), "测试写进了真实项目目录")
+
+        # ---- 6. 视频 / 音频 / 文件也能当素材 ----
+        import base64 as _b64
+
+        def imp(name, blob):
+            return call(op="assetImport", name=name,
+                        dataBase64=_b64.b64encode(blob).decode())
+
+        rv = imp("clip.mp4", b"\x00\x00\x00\x18ftypmp42" + b"x" * 64)
+        check(rv.get("ok") and rv.get("media") == "video",
+              f"视频导入种类不对：{rv}")
+        check(rv.get("file", "").endswith(".mp4"), f"视频应保留原扩展名：{rv.get('file')}")
+
+        ra = imp("bgm.mp3", b"ID3" + b"y" * 64)
+        check(ra.get("ok") and ra.get("media") == "audio",
+              f"音频导入种类不对：{ra}")
+
+        rf = imp("brief.pdf", b"%PDF-1.4\n" + b"z" * 64)
+        check(rf.get("ok") and rf.get("media") == "file",
+              f"文件导入种类不对：{rf}")
+
+        # 坏 PSD：读不动就按原扩展名存，不能假装是图
+        rp = imp("ui.psd", b"8BPS" + b"q" * 64)
+        check(rp.get("ok") and rp.get("media") == "file",
+              f"读不动的 PSD 应降级成 file：{rp}")
+
+        # 档案件（同名 .json）不能被当成素材扫进来
+        names = [a["id"] for a in call(op="assets").get("assets") or []]
+        check(not any(n.endswith(".json") for n in names),
+              "档案件被当成素材了")
+
+        # ---- 7. 非图片不能连到只吃图片的节点 ----
+        pid2 = call(op="projectNew", name="种类")["project"]["id"]
+        nvid = call(op="projectAddNode", pid=pid2, asset_id=rv["assetId"])["node"]
+        check(nvid.get("media") == "video", f"画布节点没带种类：{nvid}")
+        card = call(op="genAdd", pid=pid2)["node"]
+        e = call(op="edgeAdd", pid=pid2, frm=nvid["id"], to=card["id"])
+        check(e.get("ok") is False and "只吃图片" in str(e.get("error")),
+              f"视频不该连到生图卡片：{e}")
+
+        # ---- 8. 视频卡片按真实比例给尺寸（读容器头，不装 ffmpeg） ----
+        import struct as _struct
+
+        def mp4(w, h):
+            body = (bytes([0]) + b"\x00\x00\x00" + b"\x00" * 20 + b"\x00" * 8
+                    + b"\x00" * 8 + b"\x00" * 36
+                    + _struct.pack(">I", w << 16) + _struct.pack(">I", h << 16))
+            tkhd = _struct.pack(">I", 8 + len(body)) + b"tkhd" + body
+            moov = _struct.pack(">I", 8 + len(tkhd)) + b"moov" + tkhd
+            return _struct.pack(">I", 8 + len(moov)) + b"moov" + moov[8:]
+
+        check(hasattr(store, "video_size"), "store.video_size 应该在")
+        for (vw, vh) in [(1080, 1920), (1920, 1080)]:
+            r = imp("size%dx%d.mp4" % (vw, vh), mp4(vw, vh))
+            nn = call(op="projectAddNode", pid=pid2, asset_id=r["assetId"])["node"]
+            got = nn["w"] / nn["h"]
+            check(abs(got - vw / vh) / (vw / vh) < 0.02,
+                  f"{vw}x{vh} 的卡片比例不对：{nn['w']}x{nn['h']}")
     finally:
         (store.ROOT, store.LIB_DIR, store.GEN_DIR, store.THUMB_DIR, projlib.DATA) = old
         import shutil
@@ -144,7 +204,8 @@ def main() -> int:
         for f in FAILS:
             print("  ✗ " + f)
         return 1
-    print("PASS  素材库：列表 / 筛选 / 改元数据不动图 / 只读保护 / 引用时拒删 / 临时目录隔离")
+    print("PASS  素材库：列表 / 筛选 / 改元数据不动图 / 只读保护 / 引用时拒删 /"
+          " 视频音频文件种类 / 视频按真实比例 / 非图片连图拦截 / 临时目录隔离")
     return 0
 
 

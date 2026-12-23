@@ -40,6 +40,30 @@ function textContent(text) {
   return [{ type: 'text', text: String(text) }]
 }
 
+/**
+ * 扩展名 → MIME。
+ *
+ * 只用于把本地文件发给浏览器播放/预览，不做内容嗅探 ——
+ * 这些文件都是用户自己导入到 assets/ 的，扩展名就是他给的。
+ */
+const MIME_BY_EXT = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp',
+  '.tif': 'image/tiff', '.tiff': 'image/tiff', '.avif': 'image/avif',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
+  '.pdf': 'application/pdf', '.zip': 'application/zip',
+  '.txt': 'text/plain', '.md': 'text/markdown', '.json': 'application/json',
+}
+
+function mimeOf(path) {
+  const p = String(path || '').toLowerCase()
+  const ext = p.slice(p.lastIndexOf('.'))
+  return MIME_BY_EXT[ext] || 'application/octet-stream'
+}
+
 /* 后端桥：调用方只说「做什么」，不说「哪个脚本」。
    路由、常驻进程、协议、崩溃恢复都在 lib/bridge.js 里。
    op 清单由 worker 自报（studio.py 的 OPS 是唯一真相），这里不再手抄。 */
@@ -306,10 +330,37 @@ function registerRpc(ctx, getRoot, bridge) {
           }
           const { readFile } = await import('node:fs/promises')
           const data = await readFile(abs)
-          const ext = abs.toLowerCase().slice(abs.lastIndexOf('.'))
-          const mediaType = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
-            : ext === '.webp' ? 'image/webp' : 'image/png'
-          return { ok: true, mediaType, dataBase64: data.toString('base64') }
+          return { ok: true, mediaType: mimeOf(abs), dataBase64: data.toString('base64') }
+        }
+
+        /* 视频 / 音频 / 其它文件也要能取字节（双击预览用）。
+
+           为什么不复用上面那个 image 分支：它的 MIME 只认三种图片，
+           视频会以 image/png 发出去 —— 浏览器直接不认。
+           也不做 GET 流式端点：那要处理 Range、缓存、前缀，
+           而本地 loopback 传一次 base64 已经够快（几十 MB 是零点几秒）。 */
+        if (endpoint === 'media') {
+          const raw = payload?.path
+          if (typeof raw !== 'string' || !raw) {
+            return { ok: false, error: 'payload.path 必须是非空字符串' }
+          }
+          const root = getRoot()
+          const abs = isAbsolute(raw) ? raw : resolve(root, raw)
+          const allowed = ['generated', 'library', 'thumbs'].map((d) =>
+            resolve(root, 'assets', d) + sep)
+          const target = resolve(abs)
+          if (!allowed.some((d) => target.startsWith(d) || target === d.slice(0, -1))) {
+            return { ok: false, error: '只能读 assets/{generated,library,thumbs} 下的文件' }
+          }
+          const { stat, readFile } = await import('node:fs/promises')
+          const st = await stat(abs)
+          // 上限 400MB：再大就不该走"读进内存转 base64"这条路了
+          if (st.size > 400 * 1024 * 1024) {
+            return { ok: false, error: `文件太大（${Math.round(st.size / 1048576)}MB），上限 400MB` }
+          }
+          const data = await readFile(abs)
+          return { ok: true, mediaType: mimeOf(abs), bytes: st.size,
+                   dataBase64: data.toString('base64') }
         }
 
         // 画布轮询用：只读文件 mtime + 节点数，不 spawn Python（~1ms）

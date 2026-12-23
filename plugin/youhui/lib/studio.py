@@ -49,7 +49,7 @@ _SIZE_CACHE: dict = {}
 
 def _image_aspect(root: str, rel_url: str) -> float | None:
     """
-    原图宽高比。用于：
+    原图宽高比（图片；视频走 video_size，见下）。用于：
       1. 新加节点按原比例给初始 w/h（不会一上来就变形）
       2. 前端拖大小的时候锁比例
     带缓存 —— 同一个项目反复打开不该重复读盘。
@@ -61,7 +61,10 @@ def _image_aspect(root: str, rel_url: str) -> float | None:
     import store as _store
     try:
         full = os.path.join(root, *rel_url.split("/"))
-        sz = _store.image_size(__import__("pathlib").Path(full))
+        from pathlib import Path as _Path
+        p = _Path(full)
+        sz = (_store.video_size(p) if _store.media_of(p) == "video"
+              else _store.image_size(p))
         asp = (sz[0] / sz[1]) if sz and sz[1] else None
     except Exception:
         asp = None
@@ -89,26 +92,66 @@ def _asset_url_map(store) -> dict:
     return out
 
 
+def _asset_media_map(store) -> dict:
+    """
+    assetId → 素材种类。
+
+    一次扫库建一张表 —— 别在节点循环里逐个调 scan()，
+    那是 O(节点数 × 素材数)，项目一大就卡在打开上。
+    """
+    out = {}
+    try:
+        for a in store.scan():
+            aid = a.get("id") or ""
+            if aid:
+                out[aid] = a.get("media") or "image"
+    except Exception:
+        pass
+    return out
+
+
 # ══════════════════════════════════════════════════════════════════════
 # 画布缩略图
 #
 # 为什么必须做：画布上每张卡片只有 200 多像素宽，却加载了 2688x1152 的原图。
 # 17 张原图在 GPU 里约 210MB 纹理，缩放时每帧重采样 —— 这就是掉帧的根因。
-# 缩略图 720px 长边：纹理降到 1/17，肉眼在画布上**看不出区别**
-# （卡片本身就没那么大），双击看大图时才加载原图。
+#
+# 长边从 720 提到 1280（2026-12-24）：
+#   720 在**小卡片**上够用，但用户把卡片拉大（或在高分屏上）就会糊 ——
+#   卡片 420 宽 × 2 倍屏 = 实际要 840px，720 已经不够。
+#   1280 覆盖到"卡片拉到 640 宽 × 2 倍屏"，再大就看大图。
+#   代价：单张 JPEG 从约 90KB 涨到约 250KB；40 张约 10MB 内存纹理，
+#   远低于原图的 210MB，仍然只有它的 1/20。
+#
+# 文件名带尺寸（c1280_）：换尺寸时旧缓存不会顶替新文件，
+#   否则用户升级后看到的还是旧的低清图。
 #
 # 存 JPEG 不存 PNG：这些是给人看的预览，不需要透明度；
 # JPEG q82 体积约是 PNG 的 1/4，加载更快。
 # ══════════════════════════════════════════════════════════════════════
 THUMB_DIR = "assets/thumbs"
-THUMB_LONG_SIDE = 720
+THUMB_LONG_SIDE = 1280
 THUMB_QUALITY = 82
 
 
 def _thumb_path(root: str, rel_url: str) -> str:
-    """缩略图放在 assets/thumbs/c_<stem>.jpg（c_ 前缀避开用户自己裁的图）。"""
+    """缩略图放在 assets/thumbs/c<尺寸>_<stem>.jpg。
+
+    c 前缀避开用户自己裁的图；尺寸进文件名，换档时旧缓存自然失效。
+    """
     stem = os.path.splitext(os.path.basename(rel_url))[0]
-    return os.path.join(root, THUMB_DIR, "c_" + stem + ".jpg")
+    return os.path.join(root, THUMB_DIR, f"c{THUMB_LONG_SIDE}_{stem}.jpg")
+
+
+def _video_poster_path(root: str, rel_url: str) -> str:
+    """
+    视频封面：assets/thumbs/v_<stem>.jpg。
+
+    v_ 前缀和图片的 c1280_ 分开 —— 两者来源不同（图片是后端缩的，
+    视频是前端截帧传回来的），混在一起以后不好清。
+    """
+    stem = os.path.splitext(os.path.basename(rel_url))[0]
+    return os.path.join(root, THUMB_DIR, "v_" + stem + ".jpg")
 
 
 def _ensure_thumb(root: str, rel_url: str) -> bool:
@@ -175,6 +218,32 @@ def op_imageBatch(root: str, pid: str = "", limit: int = 400) -> dict:
     out = {}
     made = 0
     for u in paths[:max(1, int(limit or 400))]:
+        """只有图片类有缩略图。
+
+        视频/音频/普通文件不生成也**不该生成**：
+          · 视频要抽帧，得靠 ffmpeg（不是必装件）；
+          · 音频没有画面。
+        它们的显示交给前端（<video> 首帧、音频图标）。这里跳过，
+        免得每张视频都白算一次缩略图。
+        """
+        media = store.media_of(u) if hasattr(store, "media_of") else "image"
+        if media == "video":
+            """视频：用**前端截的首帧**当封面。
+
+            为什么不在后端抽帧：那要 ffmpeg（不是必装件）。
+            浏览器本来就解码过这一帧，让它画到 canvas 上再传回来，
+            零依赖。截到的 jpg 存 thumbs/v_<stem>.jpg，只做一次。
+            """
+            vp = _video_poster_path(root, u)
+            if os.path.exists(vp):
+                try:
+                    with open(vp, "rb") as f:
+                        out[u] = base64.b64encode(f.read()).decode()
+                except OSError:
+                    pass
+            continue
+        if media != "image":
+            continue
         ok = _ensure_thumb(root, u)
         if ok:
             made += 1
@@ -229,6 +298,7 @@ def op_projectOpen(root: str, pid: str) -> dict:
     if not proj:
         return {"ok": False, "error": f"没有这个项目: {pid}"}
     urls = _asset_url_map(store)
+    medias = _asset_media_map(store)
     nodes = []
     fixed = 0
     for n in proj.get("nodes") or []:
@@ -262,6 +332,8 @@ def op_projectOpen(root: str, pid: str) -> dict:
             "type": n.get("type") or "asset",
             "assetId": aid,
             "file": url,
+            # 素材种类（image/video/audio/file）：画布据此决定用什么画
+            "media": medias.get(aid, "image"),
             "kind": n.get("kind") or "image",
             "stage": n.get("stage") or "draft",
             "x": n.get("x") or 0,
@@ -425,6 +497,7 @@ def op_assetImport(root: str, name: str = "", data_base64: str = "",
     return {"ok": True, "assetId": "imported/" + stem,
             "file": rel, "name": r.get("name") or stem,
             "size": r.get("size") or "", "bytes": len(blob),
+            "media": r.get("media") or store.media_of(rel),
             "reused": bool(r.get("reused"))}
 
 
@@ -437,7 +510,17 @@ def op_projectAddNode(root: str, pid: str, asset_id: str,
     urls = _asset_url_map(store)
     url = urls.get(asset_id, "")
     asp = _image_aspect(root, url)
-    w, h = _fit_size(asp, 200.0)          # 按原图比例给初始尺寸
+    media = _asset_media_map(store).get(asset_id, "image")
+    # 按比例给初始尺寸；视频/音频/文件没有比例，给各自合适的形状
+    if media == "video":
+        # 视频按容器头里的真实宽高比给尺寸；读不出才退回 16:9
+        w, h = _fit_size(asp, 260.0) if asp else (240.0, 135.0)
+    elif media == "audio":
+        w, h = 240.0, 90.0                # 一条扁的波形/播放条
+    elif media == "file":
+        w, h = 180.0, 120.0               # 一个文件卡
+    else:
+        w, h = _fit_size(asp, 200.0)
 
     # x/y 传了就用（拖进来时落在鼠标位置），没传就让后端找空位
     try:
@@ -453,6 +536,7 @@ def op_projectAddNode(root: str, pid: str, asset_id: str,
     return {"ok": True, "node": {
         "id": node["id"], "assetId": node["assetId"],
         "file": url,
+        "media": media,
         "stage": node["stage"], "x": node["x"], "y": node["y"],
         "w": node["w"], "h": node["h"], "kind": node["kind"],
         "aspect": round(asp, 4) if asp else None,
@@ -480,6 +564,26 @@ def op_edgeAdd(root: str, pid: str, frm: str = "", to: str = "", **kw) -> dict:
     b = str(to or "").strip()
     if not a or not b:
         return {"ok": False, "error": "from / to 都要给"}
+
+    """
+    连线前查种类：生图卡片和工作台现在只吃**图片**。
+
+    不查的话，把视频/音频拖到生图卡片上会"连上去"，
+    然后按生成时才发现参考图不对 —— 那时用户已经在等出图了。
+    宁可当场拒绝，并说清为什么。
+    """
+    proj = projlib.load(pid) or {}
+    by_id = {n.get("id"): n for n in proj.get("nodes") or []}
+    import nodetypes
+    media_map = _asset_media_map(store)
+    src_media = media_map.get((by_id.get(a) or {}).get("assetId") or "", "image")
+    dst_type = nodetypes.infer(by_id.get(b) or {})
+    if dst_type in ("gen", "workbench") and src_media != "image":
+        names = {"video": "视频", "audio": "音频", "file": "文件"}
+        target = "生图卡片" if dst_type == "gen" else "工作台"
+        return {"ok": False,
+                "error": f"{names.get(src_media, '这种素材')}不能连到{target}上 —— 那里只吃图片"}
+
     edge = projlib.add_edge(pid, a, b)
     if not edge:
         return {"ok": False, "error": "连不上（节点不存在，或连的是自己）"}
@@ -662,7 +766,12 @@ def op_projectRemoveNode(root: str, pid: str, node_id: str) -> dict:
 
 
 def op_projectMove(root: str, pid: str, moves: list, view: dict | None = None) -> dict:
-    """moves = [{nodeId, x, y, stage}] —— 批量写回"""
+    """
+    moves = [{nodeId, x, y, stage, w?, h?}] —— 批量写回。
+
+    w/h 是可选的：只有"按媒体真实比例纠正卡片尺寸"才用得上
+    （视频读不出尺寸时，前端播一次拿到 videoWidth 再写回来）。
+    """
     cfg, projlib, store = _bootstrap(root)
     proj = projlib.load(pid)
     if not proj:
@@ -677,6 +786,17 @@ def op_projectMove(root: str, pid: str, moves: list, view: dict | None = None) -
             node["x"] = round(float(m["x"]), 1)
         if m.get("y") is not None:
             node["y"] = round(float(m["y"]), 1)
+        # 尺寸：两个都给才动，避免只改一边把卡片拉变形
+        if m.get("w") is not None and m.get("h") is not None:
+            try:
+                nw, nh = float(m["w"]), float(m["h"])
+                if nw >= 24 and nh >= 24:          # 小到看不见的不收
+                    node["w"] = round(nw, 1)
+                    node["h"] = round(nh, 1)
+                    if m.get("aspect"):
+                        node["aspect"] = round(float(m["aspect"]), 4)
+            except (TypeError, ValueError):
+                pass
         if m.get("stage") in projlib.STAGE_IDS:
             node["stage"] = m["stage"]
         n += 1
@@ -819,6 +939,41 @@ def _asset_refs(root: str, asset_id: str) -> list:
     return out
 
 
+def op_videoPoster(root: str, path: str, data_base64: str = "") -> dict:
+    """
+    存前端截的视频首帧（jpg）当封面。
+
+    为什么由前端截：浏览器已经解码过那一帧，画到 canvas 上就是现成的；
+    后端要截得装 ffmpeg（不是必装件）。这里只负责落盘 + 以后按需回传。
+
+    幂等：同一路径反复传会覆盖 —— 用户换了视频（同名替换）时正好要新封面。
+    """
+    cfg, projlib, store = _bootstrap(root)
+    rel = str(path or "").strip().replace("\\", "/").lstrip("/")
+    if not rel or ".." in rel:
+        return {"ok": False, "error": "path 不合法"}
+    raw = str(data_base64 or "")
+    if "," in raw[:80]:
+        raw = raw.split(",", 1)[1]
+    try:
+        import base64 as _b64
+        blob = _b64.b64decode(raw)
+    except Exception as e:
+        return {"ok": False, "error": f"不是合法 base64: {e}"}
+    if not blob:
+        return {"ok": False, "error": "空数据"}
+    if len(blob) > 4 * 1024 * 1024:
+        return {"ok": False, "error": "封面太大（上限 4MB）"}
+    dst = _video_poster_path(root, rel)
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "wb") as f:
+            f.write(blob)
+    except OSError as e:
+        return {"ok": False, "error": f"写不了封面: {e}"}
+    return {"ok": True, "file": os.path.relpath(dst, root).replace("\\", "/")}
+
+
 def op_assetUpdate(root: str, asset_id: str, patch: dict | None = None,
                    **kw) -> dict:
     """改素材的名字 / 分类 / 状态 / 备注。只改同名档案件，不动图。"""
@@ -917,7 +1072,8 @@ def op_nodeTypes(root: str) -> dict:
 
 
 def op_nodeAdd(root: str, pid: str, type: str = "asset", params: dict | None = None,
-               x=None, y=None, w=None, h=None, stage: str = "") -> dict:
+               x=None, y=None, w=None, h=None, stage: str = "",
+               name: str = "") -> dict:
     """按类型加一个节点。目前能加的见 nodetypes.ADDABLE。"""
     cfg, projlib, store = _bootstrap(root)
     import nodetypes
@@ -940,6 +1096,11 @@ def op_nodeAdd(root: str, pid: str, type: str = "asset", params: dict | None = N
         merged["op"] = op
         p = merged
 
+    # 分组没名字时给个默认名，否则画布上是一块没有标题的框
+    title = str(name or params.get("name") if isinstance(params, dict) else name or "")
+    if type == "group" and not title.strip():
+        title = "分组"
+
     def num(v):
         try:
             return None if v is None or v == "" else float(v)
@@ -947,7 +1108,8 @@ def op_nodeAdd(root: str, pid: str, type: str = "asset", params: dict | None = N
             return None
 
     node = projlib.add_typed_node(pid, type, params=p, x=num(x), y=num(y),
-                                  w=num(w), h=num(h), stage=stage or "")
+                                  w=num(w), h=num(h), stage=stage or "",
+                                  name=title)
     if not node:
         return {"ok": False, "error": "加不进去"}
     return {"ok": True, "node": node}
@@ -989,8 +1151,6 @@ def op_workbenchRun(root: str, pid: str, node_id: str) -> dict:
     结果落成素材，作为新节点出现在卡片右侧并连回卡片 ——
     和生图结果的摆放规则一致（ADR-0008：结果连回操作）。
 
-    produces=False 的 op（例如「对比」）本来就没有运行这一步，
-    直接回一句清楚的说明，不当成错误。
     """
     cfg, projlib, store = _bootstrap(root)
     import split as splitlib
@@ -1012,9 +1172,6 @@ def op_workbenchRun(root: str, pid: str, node_id: str) -> dict:
     spec = nodetypes.op(op)
     if not spec:
         return {"ok": False, "error": f"这个工作台还不能运行：{op or '(未设置)'}"}
-    if not spec.get("produces", True):
-        return {"ok": False, "error": f"「{spec['title']}」是打开就看，不需要运行",
-                "noRun": True}
     if op != "split":
         return {"ok": False, "error": f"「{spec['title']}」还没有执行器"}
 
@@ -1144,6 +1301,7 @@ OPS = {
     "assetUpdate": op_assetUpdate,
     "assetDelete": op_assetDelete,
     "assetUsedIn": op_assetUsedIn,
+    "videoPoster": op_videoPoster,
     "config": op_config,
     "configSave": op_configSave,
     "fetchModels": op_fetchModels,

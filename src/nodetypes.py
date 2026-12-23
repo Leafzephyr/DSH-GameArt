@@ -74,7 +74,7 @@ TYPES: dict[str, dict] = {
 }
 
 # 能出现在"加节点"菜单里的类型（顺序即菜单顺序）
-ADDABLE = ["gen", "workbench"]
+ADDABLE = ["gen", "workbench", "group"]
 
 # 老字段 kind → 类型
 _KIND_TO_TYPE = {
@@ -95,9 +95,9 @@ _KIND_TO_TYPE = {
 # op 的字段（前端按这份声明画卡片，**不在 JS 里写死任何一句界面文案**）：
 #   title    卡片标题
 #   hint     一句话说明
-#   needs    至少连入几张才能跑（0 = 不需要输入）
-#   produces True = 有「运行」按钮并产出结果；False = 只看，不产出
-#   run      按钮文字（produces=True 时用）
+#   needs    至少连入几张才能跑
+#   run      按钮文字
+#   run_hint 按钮的悬停提示
 #   params   参数声明列表，见下面几种 type
 #
 # params 每一项：
@@ -111,7 +111,6 @@ WORKBENCH_OPS: dict[str, dict] = {
         "title": "拆图",
         "hint": "把设定稿按角色切成单张：统一尺寸、底部对齐。纯几何，不调模型。",
         "needs": 1,
-        "produces": True,
         "run": "拆图",
         "run_hint": "按角色切开，结果出现在右边并连回这张卡片",
         "params": [
@@ -121,20 +120,6 @@ WORKBENCH_OPS: dict[str, dict] = {
             {"key": "names", "label": "名字", "type": "text", "default": "",
              "placeholder": "角色1,角色2（可空）", "maxLength": 200,
              "hint": "按顺序给拆出来的图起名，英文逗号分隔；不填就自动编号"},
-        ],
-    },
-    "compare": {
-        "title": "对比",
-        "hint": "把连进来的两张图并排看，或者叠在一起看差异。纯本地，不调模型、不花钱。",
-        "needs": 2,
-        "produces": False,
-        "params": [
-            {"key": "mode", "label": "看法", "type": "select", "default": "side",
-             "options": [{"value": "side", "label": "并排"},
-                         {"value": "stack", "label": "叠放"}]},
-            {"key": "opacity", "label": "上层透明度", "type": "number",
-             "min": 0, "max": 100, "step": 5, "suffix": "%", "default": 50,
-             "hint": "只在「叠放」时生效；拖到 0 就只剩下面那张"},
         ],
     },
 }
@@ -212,7 +197,6 @@ def public_list() -> list[dict]:
             item["ops"] = [
                 {"id": k, "title": v["title"], "hint": v["hint"],
                  "needs": v.get("needs", 0),
-                 "produces": bool(v.get("produces", True)),
                  "run": v.get("run") or v["title"],
                  "runHint": v.get("run_hint", ""),
                  "params": v.get("params") or [],

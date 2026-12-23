@@ -29,6 +29,12 @@ sys.path.insert(0, os.path.join(ROOT, "plugin", "youhui", "lib"))
 import projects as projlib      # noqa: E402
 import store                    # noqa: E402
 import studio                   # noqa: E402
+import nodetypes                # noqa: E402
+
+
+def nodetypes_ports(type_id):
+    t = nodetypes.get(type_id) or {}
+    return t.get("ports") or {}
 
 FAILS: list[str] = []
 
@@ -76,24 +82,22 @@ def main() -> int:
         # ---- 1. 类型表 ----
         r = call(op="nodeTypes")
         ids = [t["id"] for t in r.get("types") or []]
-        check(r.get("ok") and ids == ["gen", "workbench"], f"nodeTypes 不对：{r}")
+        check(r.get("ok") and ids == ["gen", "workbench", "group"],
+              f"nodeTypes 不对：{ids}")
         wb = next((t for t in r.get("types") or [] if t["id"] == "workbench"), {})
         ops = {o["id"]: o for o in wb.get("ops") or []}
-        check(list(ops) == ["split", "compare"], f"工作台的活不对：{list(ops)}")
+        check(list(ops) == ["split"], f"工作台的活不对：{list(ops)}")
 
         # 每个 op 必须带完整声明：前端照着画卡片，缺一项就画不出来
         for oid, o in ops.items():
             check(isinstance(o.get("params"), list) and o["params"],
                   f"{oid} 没有参数声明")
             check(isinstance(o.get("needs"), int), f"{oid} 没声明要连几张")
-            check("produces" in o, f"{oid} 没声明是否产出")
             check(isinstance(o.get("defaults"), dict), f"{oid} 没有默认值")
-        check(ops["split"]["produces"] is True, "split 应该产出结果")
-        check(ops["compare"]["produces"] is False, "compare 应该只看不产出")
-        check(ops["compare"]["needs"] == 2, "compare 需要连入 2 张")
+        check(ops["split"]["needs"] == 1, "split 需要连入 1 张")
         # 默认值必须由参数声明算出来，不能另写一份表
-        check(ops["compare"]["defaults"] == {"mode": "side", "opacity": 50},
-              f"compare 默认值不对：{ops['compare'].get('defaults')}")
+        check(ops["split"]["defaults"] == {"skip": 0, "names": ""},
+              f"split 默认值不对：{ops['split'].get('defaults')}")
 
         # ---- 2. 老项目没有 type，打开时要能推出来 ----
         legacy = {
@@ -148,25 +152,35 @@ def main() -> int:
         check(dup.get("type") == "workbench", "复制出来的不是工作台")
         check((dup.get("params") or {}).get("op") == "split", f"复制的参数丢了：{dup}")
 
-        # ---- 5. 对比：只看不产出，不该有执行器 ----
-        cmp_card = call(op="nodeAdd", pid=pid, type="workbench",
-                        params={"op": "compare"})["node"]
-        # 默认值来自声明
-        check(cmp_card["params"] == {"op": "compare", "mode": "side", "opacity": 50},
-              f"对比的默认参数不对：{cmp_card['params']}")
-        # 运行它必须明确说"不需要运行"，而不是报"还没有执行器"或静默成功
-        cmp_run = call(op="workbenchRun", pid=pid, node_id=cmp_card["id"])
-        check(cmp_run.get("ok") is False and cmp_run.get("noRun") is True,
-              f"对比不该能被运行：{cmp_run}")
+        # ---- 5. 不认识的活要被拒绝，而不是静默加一个空卡片 ----
+        bad_op = call(op="nodeAdd", pid=pid, type="workbench",
+                      params={"op": "no_such_op"})
+        check(bad_op.get("ok") is False, f"不认识的活应该拒绝：{bad_op}")
 
-        # 覆盖参数也走声明（只传一个字段，另一个保持默认）
-        call(op="nodeParams", pid=pid, node_id=cmp_card["id"],
-             params={"mode": "stack", "opacity": 30})
+        # ---- 6. 参数只改一个字段，另一个保持不动 ----
+        call(op="nodeParams", pid=pid, node_id=card["id"], params={"skip": 2})
         opened2 = call(op="projectOpen", pid=pid)["project"]
-        got_cmp = next((n for n in opened2["nodes"] if n["id"] == cmp_card["id"]), {})
-        check((got_cmp.get("params") or {}).get("mode") == "stack"
-              and (got_cmp.get("params") or {}).get("opacity") == 30,
-              f"对比参数没写进去：{got_cmp.get('params')}")
+        got_card = next((n for n in opened2["nodes"] if n["id"] == card["id"]), {})
+        check((got_card.get("params") or {}).get("skip") == 2,
+              f"参数没写进去：{got_card.get('params')}")
+        check((got_card.get("params") or {}).get("op") == "split",
+              "改参数不该把 op 冲掉")
+
+        # ---- 7. 分组容器：能加、有默认尺寸和默认名、没有端口 ----
+        grp = call(op="nodeAdd", pid=pid, type="group")["node"]
+        check(grp.get("type") == "group", f"加出来不是分组：{grp}")
+        check(grp.get("name") == "分组", f"分组应该有默认名：{grp.get('name')}")
+        check((grp.get("w"), grp.get("h")) == (420.0, 320.0),
+              f"分组默认尺寸不对：{grp.get('w')}x{grp.get('h')}")
+        # 分组不吃连线：它只装东西，不传数据
+        check(nodetypes_ports("group") == {"in": [], "out": []},
+              "分组不该有端口")
+
+        # 指定位置和名字
+        grp2 = call(op="nodeAdd", pid=pid, type="group", name="封面组",
+                    x=100, y=50, w=520, h=380)["node"]
+        check(grp2.get("name") == "封面组" and grp2.get("x") == 100.0
+              and grp2.get("w") == 520.0, f"分组位置/名字没生效：{grp2}")
 
         # ---- 断言隔离：真实仓库不该多出任何文件 ----
         check(not (Path(ROOT) / "data" / "projects" / "类型测试.json").exists(),
