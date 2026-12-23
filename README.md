@@ -1,5 +1,7 @@
 # 游绘 · 面向 2D 游戏美术的 DSH 画布插件
 
+<p align="center"><strong>中文</strong> | <a href="./README.en.md">English</a></p>
+
 [![npm](https://img.shields.io/npm/v/@leafzephyr/dsh-youhui.svg)](https://www.npmjs.com/package/@leafzephyr/dsh-youhui)
 [![license](https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-orange.svg)](NOTICE.md)
 
@@ -198,6 +200,19 @@ assets/thumbs/             缩略图（自动生成，可删）
 - **设定稿拆图靠白底 + 角色间有空隙**。如果两个角色的道具真的重叠，几何上分不开
 - **拆图的数量是自动判的**（按最接近 7 块）。角色数差得多时可能多切或少切，用「跳过最左 N 个」能挡掉参照角色
 - 生图通道目前适配 OpenAI 兼容 / 阿里云原生 / 异步任务三类；MJ 走它自己的网页，不在插件里
+
+---
+
+## 隐私与安全
+
+**数据不出你的机器。** 插件没有遥测、没有上报、没有统计；除了你自己配置的生图接口，不向任何第三方发请求。
+
+| | |
+| --- | --- |
+| 你的图存在哪 | 本机 `assets/`、`data/`，不上传 |
+| API key 存在哪 | 本机 `config/settings.json`，界面只显示掩码；该目录已被 `.gitignore` 排除 |
+| 会联网吗 | 只在你点「生成」时，连你配置的那家生图服务 |
+| 会不会回传 | 不会 |
 
 ---
 

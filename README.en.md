@@ -1,0 +1,79 @@
+# Youhui · a canvas plugin for 2D game artists (DeepSeek Harness)
+
+<p align="center"><a href="./README.md">中文</a> | <strong>English</strong></p>
+
+[![npm](https://img.shields.io/npm/v/@leafzephyr/dsh-youhui.svg)](https://www.npmjs.com/package/@leafzephyr/dsh-youhui)
+[![license](https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-orange.svg)](NOTICE.md)
+
+An **infinite canvas** inside [DeepSeek Harness](https://deepseek.com): arrange art,
+compare it, and keep the provenance of every image.
+
+Not a standalone app — a DSH plugin.
+
+> Full documentation is in Chinese ([README.md](./README.md)). This page covers setup and the basics.
+
+## Install
+
+```bash
+dsh plugin add @leafzephyr/dsh-youhui
+```
+
+Or: **DSH → Plugins → Add plugin** → `@leafzephyr/dsh-youhui`.
+
+Requirements: Python **≥ 3.10** and `pip install -r requirements.txt` (Pillow).
+
+Restart DSH afterwards; a **游绘** tab appears in the right sidebar.
+
+## What it does
+
+| | |
+| --- | --- |
+| **Canvas** | Infinite pan/zoom, marquee select, group drag, undo/redo, grid snap and alignment guides |
+| **Links** | Connect images to a generation card — link order is the order references are sent |
+| **Generation card** | Prompt, model, ratio on the card; result lands next to it and links back |
+| **Workbench node** | Heavier operations live here (e.g. splitting a character sheet into single figures) |
+| **Asset library** | Every image in one place, reusable across projects, filter by category / verdict |
+| **Archive** | Each image keeps its own record: origin, verdict, relations, destination |
+| **Sheet splitting** | Cut a multi-character sheet into individual figures, unified size, bottom-aligned |
+
+## Quick start
+
+1. Open 游绘 → **New project**
+2. Toolbar `⤒ Import` to bring in a few reference images
+3. **Double-click empty canvas** → pick **Generation card** — the node lands where you clicked
+4. Drag the small dot on an image's right edge onto that card — that makes it a reference
+5. Write a prompt on the card → **Generate** → the result appears to its right
+
+Splitting a sheet: double-click empty canvas → **Split sheet** → connect a sheet → press the button.
+It is pure geometry: no model call, no cost.
+
+## Canvas gestures
+
+| Action | Gesture |
+| --- | --- |
+| Marquee select | drag on empty space |
+| Pan | space + drag, or middle-drag |
+| Zoom | wheel |
+| Move | drag |
+| Duplicate | Alt + drag |
+| Link | dot on the image's right edge → drop on a card |
+| Inspect / group / clone | right-click |
+| **Add a node** | **double-click empty space** |
+
+## Privacy & security
+
+**Nothing leaves your machine.** No telemetry, no analytics, no reporting.
+
+- Images stay in local `assets/` and `data/`
+- API keys stay in local `config/settings.json` (excluded from git; the UI only shows a mask)
+- Network is used only when you press Generate, and only to the provider **you** configured
+
+## License
+
+**PolyForm Shield 1.0.0** — use it for anything, including commercial projects.
+What you may not do is ship a competing product built from it (a rebrand, a paid copy,
+or a look-alike tool — even one given away free).
+
+See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) (Chinese explanation).
+
+Artwork you put in `assets/` belongs to its respective authors and is not covered by this license.
