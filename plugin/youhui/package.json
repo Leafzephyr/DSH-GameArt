@@ -1,10 +1,10 @@
 {
   "name": "@local/dsh-youhui",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "type": "module",
   "description": "游绘 · 面向 2D 游戏美术的 DSH 画布插件：参考图连线生图、素材管理、档案追溯",
   "author": "Leafzephyr",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Leafzephyr/DSH-GameArt.git"
@@ -37,7 +37,9 @@
     "locale",
     "docs",
     "icon.svg",
-    "test-render.mjs"
+    "test-render.mjs",
+    "NOTICE.md",
+    "LICENSE"
   ],
   "publishConfig": {
     "access": "public"

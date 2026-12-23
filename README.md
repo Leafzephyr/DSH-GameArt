@@ -1,7 +1,7 @@
 # 游绘 · 面向 2D 游戏美术的 DSH 画布插件
 
 [![npm](https://img.shields.io/npm/v/@leafzephyr/dsh-youhui.svg)](https://www.npmjs.com/package/@leafzephyr/dsh-youhui)
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![license](https://img.shields.io/badge/license-PolyForm%20Noncommercial-orange.svg)](NOTICE.md)
 
 一个 **DSH 内置画布**。给 2D 游戏美术用来摆图、比图、留着每张图怎么来的。
 
@@ -203,6 +203,15 @@ assets/thumbs/             缩略图（自动生成，可删）
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。
+**PolyForm Noncommercial 1.0.0** —— 个人与非商业用途可免费使用、可修改，**商业用途需另行授权**。
 
-代码可以自由使用修改。**注意**：这个许可证不涵盖你自己放进去的美术素材 —— 那些图的版权归各自的作者。
+中文说明见 [NOTICE.md](NOTICE.md)，正式条款见 [LICENSE](LICENSE)。
+
+简单说：
+
+- ✅ 个人学习、研究、兴趣项目、非商业作品；改完不必开源
+- ❌ 商业使用（商业项目管线、外包交付、SaaS/代客服务）
+- ❌ 去掉版权声明、改名换作者后当自己的作品发布
+- 转给别人时必须连许可证与 `Required Notice` 一起给
+
+**注意**：许可证只覆盖代码，**不涵盖**你自己放进去的美术素材 —— 那些图的版权归各自作者。
