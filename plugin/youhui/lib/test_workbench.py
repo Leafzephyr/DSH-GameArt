@@ -78,7 +78,22 @@ def main() -> int:
         ids = [t["id"] for t in r.get("types") or []]
         check(r.get("ok") and ids == ["gen", "workbench"], f"nodeTypes 不对：{r}")
         wb = next((t for t in r.get("types") or [] if t["id"] == "workbench"), {})
-        check([o["id"] for o in wb.get("ops") or []] == ["split"], "工作台没有 split 这个活")
+        ops = {o["id"]: o for o in wb.get("ops") or []}
+        check(list(ops) == ["split", "compare"], f"工作台的活不对：{list(ops)}")
+
+        # 每个 op 必须带完整声明：前端照着画卡片，缺一项就画不出来
+        for oid, o in ops.items():
+            check(isinstance(o.get("params"), list) and o["params"],
+                  f"{oid} 没有参数声明")
+            check(isinstance(o.get("needs"), int), f"{oid} 没声明要连几张")
+            check("produces" in o, f"{oid} 没声明是否产出")
+            check(isinstance(o.get("defaults"), dict), f"{oid} 没有默认值")
+        check(ops["split"]["produces"] is True, "split 应该产出结果")
+        check(ops["compare"]["produces"] is False, "compare 应该只看不产出")
+        check(ops["compare"]["needs"] == 2, "compare 需要连入 2 张")
+        # 默认值必须由参数声明算出来，不能另写一份表
+        check(ops["compare"]["defaults"] == {"mode": "side", "opacity": 50},
+              f"compare 默认值不对：{ops['compare'].get('defaults')}")
 
         # ---- 2. 老项目没有 type，打开时要能推出来 ----
         legacy = {
@@ -132,6 +147,26 @@ def main() -> int:
         dup = call(op="nodeClone", pid=pid, node_id=card["id"]).get("node") or {}
         check(dup.get("type") == "workbench", "复制出来的不是工作台")
         check((dup.get("params") or {}).get("op") == "split", f"复制的参数丢了：{dup}")
+
+        # ---- 5. 对比：只看不产出，不该有执行器 ----
+        cmp_card = call(op="nodeAdd", pid=pid, type="workbench",
+                        params={"op": "compare"})["node"]
+        # 默认值来自声明
+        check(cmp_card["params"] == {"op": "compare", "mode": "side", "opacity": 50},
+              f"对比的默认参数不对：{cmp_card['params']}")
+        # 运行它必须明确说"不需要运行"，而不是报"还没有执行器"或静默成功
+        cmp_run = call(op="workbenchRun", pid=pid, node_id=cmp_card["id"])
+        check(cmp_run.get("ok") is False and cmp_run.get("noRun") is True,
+              f"对比不该能被运行：{cmp_run}")
+
+        # 覆盖参数也走声明（只传一个字段，另一个保持默认）
+        call(op="nodeParams", pid=pid, node_id=cmp_card["id"],
+             params={"mode": "stack", "opacity": 30})
+        opened2 = call(op="projectOpen", pid=pid)["project"]
+        got_cmp = next((n for n in opened2["nodes"] if n["id"] == cmp_card["id"]), {})
+        check((got_cmp.get("params") or {}).get("mode") == "stack"
+              and (got_cmp.get("params") or {}).get("opacity") == 30,
+              f"对比参数没写进去：{got_cmp.get('params')}")
 
         # ---- 断言隔离：真实仓库不该多出任何文件 ----
         check(not (Path(ROOT) / "data" / "projects" / "类型测试.json").exists(),

@@ -92,13 +92,65 @@ _KIND_TO_TYPE = {
 # 一次只上一种（拆图），后面的对比/拼接/修复色调都往这里加一条 + 一个
 # 执行函数即可 —— 不用再碰节点类型表。
 # ----------------------------------------------------------------------
+# op 的字段（前端按这份声明画卡片，**不在 JS 里写死任何一句界面文案**）：
+#   title    卡片标题
+#   hint     一句话说明
+#   needs    至少连入几张才能跑（0 = 不需要输入）
+#   produces True = 有「运行」按钮并产出结果；False = 只看，不产出
+#   run      按钮文字（produces=True 时用）
+#   params   参数声明列表，见下面几种 type
+#
+# params 每一项：
+#   {key, label, type, default, hint?, ...}
+#   type = number  → min / max / step / suffix
+#   type = text    → placeholder / maxLength
+#   type = bool    → 开关
+#   type = select  → options: [{value, label}]
 WORKBENCH_OPS: dict[str, dict] = {
     "split": {
         "title": "拆图",
         "hint": "把设定稿按角色切成单张：统一尺寸、底部对齐。纯几何，不调模型。",
-        "default_params": {"skip": 0, "want": 0, "names": ""},
+        "needs": 1,
+        "produces": True,
+        "run": "拆图",
+        "run_hint": "按角色切开，结果出现在右边并连回这张卡片",
+        "params": [
+            {"key": "skip", "label": "跳过最左", "type": "number",
+             "min": 0, "max": 20, "step": 1, "suffix": "个", "default": 0,
+             "hint": "设定稿里第 0 个常是「参照角色」，不参与拆分"},
+            {"key": "names", "label": "名字", "type": "text", "default": "",
+             "placeholder": "角色1,角色2（可空）", "maxLength": 200,
+             "hint": "按顺序给拆出来的图起名，英文逗号分隔；不填就自动编号"},
+        ],
+    },
+    "compare": {
+        "title": "对比",
+        "hint": "把连进来的两张图并排看，或者叠在一起看差异。纯本地，不调模型、不花钱。",
+        "needs": 2,
+        "produces": False,
+        "params": [
+            {"key": "mode", "label": "看法", "type": "select", "default": "side",
+             "options": [{"value": "side", "label": "并排"},
+                         {"value": "stack", "label": "叠放"}]},
+            {"key": "opacity", "label": "上层透明度", "type": "number",
+             "min": 0, "max": 100, "step": 5, "suffix": "%", "default": 50,
+             "hint": "只在「叠放」时生效；拖到 0 就只剩下面那张"},
+        ],
     },
 }
+
+
+def op(op_id: str) -> dict | None:
+    return WORKBENCH_OPS.get(str(op_id or ""))
+
+
+def op_defaults(op_id: str) -> dict:
+    """按声明算出这个 op 的参数默认值 —— 默认值只有一处定义。"""
+    o = op(op_id) or {}
+    out = {}
+    for spec in o.get("params") or []:
+        out[spec["key"]] = spec.get("default")
+    return out
 
 
 def get(type_id: str) -> dict | None:
@@ -144,7 +196,12 @@ def can_connect(from_type: str, to_type: str) -> bool:
 
 
 def public_list() -> list[dict]:
-    """给前端的菜单：只有能新增的类型，以及每种可以选哪些活。"""
+    """
+    给前端的菜单：只有能新增的类型，以及每种可以选哪些活。
+
+    工作台的每个 op 连同**完整的参数声明**一起发下去 ——
+    前端照着画卡片，加一种活不用改 JS。
+    """
     out = []
     for tid in ADDABLE:
         t = get(tid)
@@ -152,7 +209,15 @@ def public_list() -> list[dict]:
             continue
         item = {"id": tid, "title": t["title"], "hint": t["hint"]}
         if tid == "workbench":
-            item["ops"] = [{"id": k, "title": v["title"], "hint": v["hint"]}
-                           for k, v in WORKBENCH_OPS.items()]
+            item["ops"] = [
+                {"id": k, "title": v["title"], "hint": v["hint"],
+                 "needs": v.get("needs", 0),
+                 "produces": bool(v.get("produces", True)),
+                 "run": v.get("run") or v["title"],
+                 "runHint": v.get("run_hint", ""),
+                 "params": v.get("params") or [],
+                 "defaults": op_defaults(k)}
+                for k, v in WORKBENCH_OPS.items()
+            ]
         out.append(item)
     return out

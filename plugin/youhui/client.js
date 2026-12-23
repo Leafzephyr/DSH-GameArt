@@ -521,6 +521,18 @@ window.__ModuleLoader__.load({
 .yc-wb .bd input[type=number]{width:48px}
 .yc-wb .bd input.txt{flex:1}
 .yc-wb .bd input:hover,.yc-wb .bd input:focus{border-color:rgba(77,159,255,.55)}
+.yc-wb .bd select{font:inherit;font-size:10.5px;padding:1px 4px;border-radius:5px;
+  border:1px solid rgba(255,255,255,.16);background:#1b1e23;color:#cfd4da;
+  cursor:pointer;outline:none}
+/* 只看不产出的工作台（对比）：卡片里直接显示连进来的图 */
+.yc-wb .prev{position:relative;flex:1;min-height:0;border-radius:6px;overflow:hidden;
+  background:rgba(0,0,0,.28);display:flex;align-items:center;justify-content:center;
+  gap:2px;padding:2px}
+.yc-wb .prev img{max-width:100%;max-height:100%;min-width:0;object-fit:contain;display:block}
+.yc-wb .prev.side img{flex:1;min-width:0}
+.yc-wb .prev.stack img{position:absolute;inset:2px;margin:auto;width:calc(100% - 4px);
+  height:calc(100% - 4px);object-fit:contain}
+.yc-wb .prev .ph{font-size:10.5px;color:#6c737c;text-align:center;padding:0 8px;line-height:1.7}
 .yc-wb .ft{display:flex;align-items:center;gap:6px;padding:6px 8px;
   border-top:1px solid rgba(255,255,255,.08);font-size:10.5px;color:#7b828b}
 .yc-wb .ft .sp{flex:1}
@@ -716,7 +728,24 @@ window.__ModuleLoader__.load({
       const [addPos, setAddPos] = useState({ x: 20, y: 200 })
       /* 双击位置的世界坐标：新节点就落在那儿（不是落在画布默认空位） */
       const [addWorld, setAddWorld] = useState(null)
-      const [nodeTypes, setNodeTypes] = useState(null)
+      /* 类型声明也可以由外面预加载（宿主一次性取回后传给画布）；
+         没给就自己拉。测试里就是靠这条把声明喂进来，
+         免得为了测试在渲染代码里再写一份假文案。 */
+      const [nodeTypes, setNodeTypes] = useState(props.nodeTypes || null)
+
+      /* 类型声明要在**页面一打开**就拿到，不能等用户点加节点菜单 ——
+         否则已有工作台节点会画成"读不到类型"的空卡片。 */
+      useEffect(() => {
+        if (!rpc) return
+        let alive = true
+        ;(async () => {
+          try {
+            const r = await call(rpc, 'nodeTypes', {})
+            if (alive && r?.ok) setNodeTypes(r.types || [])
+          } catch { /* 读不到就退化成"未知工作台"，不弹错 */ }
+        })()
+        return () => { alive = false }
+      }, [rpc])
       const linkRef = useRef(null)                 // 正在从哪个节点拉线
       const genTimers = useRef({})                 // nodeId -> 保存防抖 timer
 
@@ -2028,52 +2057,138 @@ window.__ModuleLoader__.load({
       }
 
       /* 工作台卡片：只说三件事 —— 这是干什么的、连进来没有、运行按钮。
-         参数很少（现在只有拆图），就放在卡片里，不另开面板。 */
-      const WB_TITLE = { split: '拆图' }
+         参数很少，就放在卡片里，不另开面板。
+
+         **界面全部由后端的参数声明画出来**（src/nodetypes.py 的 WORKBENCH_OPS）：
+         标题、说明、需要连几张、有哪些输入框、按钮文字，这里一个都不写死 ——
+         加一种工作台只需要写 Python。以前这里写死了 split 的三处文案，
+         等于每加一种活就要改一遍 JS，正是 ADR-0009 想消掉的"改三处"。 */
+      const wbSpec = (opId) => {
+        for (const t of (nodeTypes || [])) {
+          for (const o of (t.ops || [])) {
+            if (o.id === opId) return o
+          }
+        }
+        return null
+      }
+
+      /* 按声明画一个参数控件（number / text / bool / select） */
+      const wbControl = (n, spec) => {
+        const p = n.params || {}
+        const val = p[spec.key] === undefined ? spec.default : p[spec.key]
+        const set = (v) => updateWb(n.id, { [spec.key]: v })
+        const common = {
+          title: spec.hint || '',
+          onMouseDown: (e) => e.stopPropagation(),
+        }
+
+        if (spec.type === 'select') {
+          return h('div', { className: 'row', key: spec.key },
+            h('span', { key: 'l' }, spec.label),
+            h('select', {
+              ...common,
+              key: 'i',
+              value: String(val),
+              onChange: (e) => set(e.target.value),
+            }, (spec.options || []).map((o) =>
+                h('option', { key: o.value, value: o.value }, o.label))))
+        }
+        if (spec.type === 'bool') {
+          return h('div', { className: 'row', key: spec.key },
+            h('span', { key: 'l' }, spec.label),
+            h('input', {
+              ...common, key: 'i', type: 'checkbox',
+              checked: val === true || val === 'true',
+              onChange: (e) => set(e.target.checked),
+            }))
+        }
+        if (spec.type === 'number') {
+          return h('div', { className: 'row', key: spec.key },
+            h('span', { key: 'l' }, spec.label),
+            h('input', {
+              ...common, key: 'i', type: 'number',
+              min: spec.min, max: spec.max, step: spec.step || 1,
+              value: String(val === undefined || val === null ? 0 : val),
+              onChange: (e) => set(Number(e.target.value) || 0),
+            }),
+            spec.suffix ? h('span', { key: 's' }, spec.suffix) : null)
+        }
+        // text
+        return h('div', { className: 'row', key: spec.key },
+          h('span', { key: 'l' }, spec.label),
+          h('input', {
+            ...common, key: 'i', type: 'text', className: 'txt',
+            maxLength: spec.maxLength || 200,
+            value: String(val === undefined || val === null ? '' : val),
+            placeholder: spec.placeholder || '',
+            onChange: (e) => set(e.target.value),
+          }))
+      }
+
+      /* 只看不产出的工作台（对比）：把连进来的图直接画在卡片里 */
+      const renderPreview = (n, spec, ins) => {
+        const need = spec.needs || 0
+        const p = n.params || {}
+        if (ins.length < Math.max(2, need)) {
+          return h('div', { className: 'prev' },
+            h('div', { className: 'ph' },
+              `连入 ${ins.length}/${Math.max(2, need)} 张\n把图片右侧的圆点拖到这张卡片上`))
+        }
+        const shown = ins.slice(0, 2)
+        const mode = p.mode === 'stack' ? 'stack' : 'side'
+        const opa = Math.max(0, Math.min(100, Number(p.opacity === undefined ? 50 : p.opacity))) / 100
+        return h('div', { className: 'prev ' + mode },
+          shown.map((it, i) => {
+            const src = srcs[it.node.path]
+            if (!src) return null
+            return h('img', {
+              key: it.node.id,
+              src,
+              alt: '',
+              style: mode === 'stack' && i === 1 ? { opacity: opa } : {},
+            })
+          }))
+      }
 
       const renderWorkbench = (n) => {
         const p = n.params || {}
-        const op = p.op || ''
+        const opId = p.op || ''
+        const spec = wbSpec(opId)
         const st = genBusy[n.id] || ''
         const busy = st.indexOf('运行中') === 0
-        const refs = (edges || []).filter((e) => e.to === n.id).length
+
+        // 连入的节点，按连线顺序（顺序就是"第几张"）
+        const ins = (edges || [])
+          .filter((e) => e.to === n.id)
+          .map((e) => ({ edge: e, node: (nodes || []).find((x) => x.id === e.from) }))
+          .filter((x) => x.node)
+
+        const title = spec ? spec.title : '工作台'
+        const hint = spec ? spec.hint : '读不到这个工作台的类型，刷新页面试试'
+        const need = spec ? (spec.needs || 0) : 0
+        const produces = spec ? spec.produces !== false : false
+        const canRun = !!spec && produces && ins.length >= need
+
         return h('div', { className: 'yc-wb' },
           h('div', { className: 'hd', style: { cursor: 'move' } },
-            h('b', null, WB_TITLE[op] || '工作台'),
-            h('span', null, refs ? `连入 ${refs} 张` : '未连入'),
+            h('b', null, title),
+            h('span', null, ins.length ? `连入 ${ins.length} 张` : '未连入'),
             h('span', { className: 'sp' })),
           h('div', { className: 'bd', onMouseDown: (e) => e.stopPropagation() },
-            h('div', null, op === 'split'
-              ? '把连进来的设定稿按角色切开：统一尺寸、底部对齐。纯几何，不调模型、不花钱。'
-              : '这个工作台还没有可运行的操作。'),
-            op === 'split' ? h('div', { className: 'row' },
-              h('span', null, '跳过最左'),
-              h('input', {
-                type: 'number', min: 0, max: 20,
-                value: String(p.skip || 0),
-                title: '设定稿里第 0 个常是"参照角色"，不参与拆分',
-                onMouseDown: (e) => e.stopPropagation(),
-                onChange: (e) => updateWb(n.id, { skip: Number(e.target.value) || 0 }),
-              }),
-              h('span', null, '个'),
-              h('input', {
-                type: 'text', className: 'txt',
-                value: p.names || '',
-                placeholder: '名字：角色1,角色2（可空）',
-                title: '按顺序给拆出来的图起名，英文逗号分隔；不填就自动编号',
-                onMouseDown: (e) => e.stopPropagation(),
-                onChange: (e) => updateWb(n.id, { names: e.target.value }),
-              }))
-              : null),
+            hint ? h('div', null, hint) : null,
+            !produces && spec ? renderPreview(n, spec, ins) : null,
+            spec ? (spec.params || []).map((s) => wbControl(n, s)) : null),
           h('div', { className: 'ft', onMouseDown: (e) => e.stopPropagation() },
-            h('span', null, refs ? '' : '先拖一张图连进来'),
+            h('span', null, produces
+              ? (canRun ? '' : `先连入 ${need} 张`)
+              : `已连入 ${ins.length} 张`),
             h('span', { className: 'sp' }),
-            h('button', {
-              disabled: busy || !refs,
-              title: refs ? '按角色切开，结果出现在右边并连回这张卡片' : '还没有图连进来',
+            produces ? h('button', {
+              disabled: busy || !canRun,
+              title: canRun ? (spec.runHint || '') : `还没有连够 ${need} 张图`,
               onMouseDown: (e) => e.stopPropagation(),
               onClick: (e) => { e.stopPropagation(); runWorkbench(n) },
-            }, busy ? '运行中…' : (op === 'split' ? '拆图' : '运行'))),
+            }, busy ? '运行中…' : ((spec && spec.run) || '运行')) : null),
           st ? h('div', {
             className: 'st' + (st.indexOf('失败') === 0 ? ' err' : ''),
             title: st,

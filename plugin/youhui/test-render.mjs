@@ -469,12 +469,44 @@ console.log('\n— 生图卡片 + 连线 —')
   }
 }
 
-// ---------- 工作台卡片（拆图节点）----------
-console.log('\n— 工作台卡片 —')
+/* 工作台的类型声明。**和 src/nodetypes.py 的 public_list() 同形** ——
+   卡片界面完全由它画出来，所以这里喂什么，卡片就长什么样。
+   这也正是这次重构的目的：加一种活只改 Python，JS 不用动。 */
+const WB_TYPES = [{
+  id: 'workbench', title: '工作台',
+  ops: [
+    {
+      id: 'split', title: '拆图', needs: 1, produces: true, run: '拆图',
+      hint: '把设定稿按角色切开：纯几何，不调模型、不花钱。',
+      runHint: '按角色切开',
+      params: [
+        { key: 'skip', label: '跳过最左', type: 'number', min: 0, max: 20,
+          step: 1, suffix: '个', default: 0, hint: '第 0 个常是参照角色' },
+        { key: 'names', label: '名字', type: 'text', default: '',
+          placeholder: '角色1,角色2（可空）', maxLength: 200 },
+      ],
+    },
+    {
+      id: 'compare', title: '对比', needs: 2, produces: false,
+      hint: '把连进来的两张图并排看，或者叠在一起看差异。不调模型、不花钱。',
+      params: [
+        { key: 'mode', label: '看法', type: 'select', default: 'side',
+          options: [{ value: 'side', label: '并排' },
+                    { value: 'stack', label: '叠放' }] },
+        { key: 'opacity', label: '上层透明度', type: 'number', min: 0, max: 100,
+          step: 5, suffix: '%', default: 50 },
+      ],
+    },
+  ],
+}]
+
+// ---------- 工作台卡片：拆图（有运行按钮那种）----------
+console.log('\n— 工作台卡片（拆图）—')
 {
   const rpcW = { call: async () => ({ ok: true, value: {} }) }
   const C = mod.__makeCanvas(React, rpcW, async () => ({}))
-  const props = { mode: 'panel', pid: 'p1', rpc: rpcW, onClose: noop }
+  const props = { mode: 'panel', pid: 'p1', rpc: rpcW, onClose: noop,
+    nodeTypes: WB_TYPES }
   const renderVia = (Comp, pr) =>
     expand({ $$el: true, type: Comp, props: pr, children: [] })
 
@@ -510,11 +542,12 @@ console.log('\n— 工作台卡片 —')
       const checks = [
         ['工作台卡片 .yc-wb', count('yc-wb') >= 1],
         ['标题「拆图」', flat.includes('拆图')],
-        ['说明文字提到不花钱', flat.includes('不花钱')],
+        ['说明来自声明（提到不花钱）', flat.includes('不花钱')],
         ['连入计数', flat.includes('连入 1 张')],
-        ['跳过最左（参数）', flat.includes('跳过最左')],
+        ['参数标签来自声明', flat.includes('跳过最左')],
         ['skip 回填', flat.includes('"value":"1"') || flat.includes('value":1')],
         ['名字回填', flat.includes('角色A,角色B')],
+        ['按钮文字来自声明', flat.includes('拆图')],
         ['进端口', count('yc-port') >= 2],
         // 加节点不再占底栏按钮：底栏只放"对整张画布的操作"
         ['底栏没有 ＋ 节点 按钮', !flat.includes('＋ 节点')],
@@ -528,6 +561,84 @@ console.log('\n— 工作台卡片 —')
     } catch (e) {
       failed++
       console.error(`  ✗ 工作台: ${e.constructor.name}: ${e.message}`)
+    }
+  }
+}
+
+// ---------- 工作台卡片：对比（只看不产出那种，验证通用渲染）----------
+console.log('\n— 工作台卡片（对比 / 只读）—')
+{
+  const rpcC = { call: async () => ({ ok: true, value: {} }) }
+  const C = mod.__makeCanvas(React, rpcC, async () => ({}))
+  const props = { mode: 'panel', pid: 'p1', rpc: rpcC, onClose: noop,
+    nodeTypes: WB_TYPES }
+  const renderVia = (Comp, pr) =>
+    expand({ $$el: true, type: Comp, props: pr, children: [] })
+
+  states.length = 0
+  try { renderVia(C, props) } catch (e) {
+    failed++
+    console.error(`  ✗ 对比 首遍: ${e.constructor.name}: ${e.message}`)
+  }
+
+  const nodeIdx = states.findIndex((v) => v === null)
+  if (nodeIdx < 0) {
+    failed++
+    console.error('  ✗ 找不到 nodes 槽位')
+  } else {
+    states[nodeIdx] = [
+      { id: 'a', path: 'x/a.png', assetId: 'generated/a', kind: 'image',
+        type: 'asset', stage: 'draft', x: 0, y: 0, w: 200, h: 200, aspect: 1 },
+      { id: 'b', path: 'x/b.png', assetId: 'generated/b', kind: 'image',
+        type: 'asset', stage: 'draft', x: 40, y: 0, w: 200, h: 200, aspect: 1 },
+      { id: 'w2', path: '', assetId: '', kind: 'work', type: 'workbench',
+        stage: 'draft', x: 320, y: 40, w: 320, h: 280,
+        params: { op: 'compare', mode: 'stack', opacity: 40 } },
+    ]
+    const empties = states
+      .map((v, i) => [v, i])
+      .filter(([v]) => Array.isArray(v) && v.length === 0)
+      .map(([, i]) => i)
+    const edgesIdx = empties[2]
+    if (edgesIdx !== undefined) {
+      states[edgesIdx] = [
+        { id: 'e1', from: 'a', to: 'w2' },
+        { id: 'e2', from: 'b', to: 'w2' },
+      ]
+    }
+    // 缩略图缓存：第一把"空对象"槽位就是 srcs
+    const srcsIdx = states.findIndex((v) => v && typeof v === 'object'
+      && !Array.isArray(v) && Object.keys(v).length === 0)
+    if (srcsIdx >= 0) {
+      states[srcsIdx] = {
+        'x/a.png': 'data:image/png;base64,iVBORw0KGgo=',
+        'x/b.png': 'data:image/png;base64,iVBORw0KGgo=',
+      }
+    }
+
+    try {
+      const tree = renderVia(C, props)
+      const flat = JSON.stringify(tree)
+      const checks = [
+        ['标题「对比」来自声明', flat.includes('对比')],
+        ['说明来自声明', flat.includes('不调模型')],
+        ['连入 2 张', flat.includes('连入 2 张')],
+        ['叠放模式生效（prev stack）', flat.includes('prev stack')],
+        ['透明度回填 40', flat.includes('"opacity":0.4') || flat.includes('opacity:0.4')],
+        ['下拉选项来自声明', flat.includes('并排') && flat.includes('叠放')],
+        ['只读工作台没有运行按钮', !flat.includes('运行中…')
+          && !/}, "(对比|运行)"/.test(flat)],
+        ['预览区有 img', (flat.split('"img"').length - 1) >= 2],
+      ]
+      let bad = 0
+      for (const [name, okOne] of checks) {
+        if (!okOne) { bad++; console.error(`  ✗ ${name} 没渲染`) }
+      }
+      if (bad) failed += bad
+      else console.log(`  ✓ 对比卡片 ${checks.length}/${checks.length} 项（通用渲染，无写死文案）`)
+    } catch (e) {
+      failed++
+      console.error(`  ✗ 对比: ${e.constructor.name}: ${e.message}`)
     }
   }
 }

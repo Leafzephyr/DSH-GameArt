@@ -934,7 +934,8 @@ def op_nodeAdd(root: str, pid: str, type: str = "asset", params: dict | None = N
         if op not in nodetypes.WORKBENCH_OPS:
             return {"ok": False, "error": f"工作台没有这种活：{op}",
                     "available": sorted(nodetypes.WORKBENCH_OPS)}
-        merged = dict(nodetypes.WORKBENCH_OPS[op]["default_params"])
+        # 默认值从参数声明算，不再有第二份 default_params 表
+        merged = nodetypes.op_defaults(op)
         merged.update({k: v for k, v in p.items() if v not in (None, "")})
         merged["op"] = op
         p = merged
@@ -983,9 +984,13 @@ def op_workbenchRun(root: str, pid: str, node_id: str) -> dict:
     """
     执行一个工作台节点。
 
-    现在的活只有一种：拆图（split）。它**不调模型、不花钱**，纯几何。
+    支持哪些活由 `nodetypes.WORKBENCH_OPS` 声明；这里按 op 分派。
+    拆图（split）**不调模型、不花钱**，纯几何。
     结果落成素材，作为新节点出现在卡片右侧并连回卡片 ——
     和生图结果的摆放规则一致（ADR-0008：结果连回操作）。
+
+    produces=False 的 op（例如「对比」）本来就没有运行这一步，
+    直接回一句清楚的说明，不当成错误。
     """
     cfg, projlib, store = _bootstrap(root)
     import split as splitlib
@@ -1004,8 +1009,14 @@ def op_workbenchRun(root: str, pid: str, node_id: str) -> dict:
 
     params = dict(node.get("params") or {})
     op = str(params.get("op") or "")
-    if op != "split":
+    spec = nodetypes.op(op)
+    if not spec:
         return {"ok": False, "error": f"这个工作台还不能运行：{op or '(未设置)'}"}
+    if not spec.get("produces", True):
+        return {"ok": False, "error": f"「{spec['title']}」是打开就看，不需要运行",
+                "noRun": True}
+    if op != "split":
+        return {"ok": False, "error": f"「{spec['title']}」还没有执行器"}
 
     # 源图：优先用连进来的第一张（连线顺序 = 参考图位次）
     src_id = ""
