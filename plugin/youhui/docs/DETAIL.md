@@ -88,3 +88,12 @@ youhui_generate { recipe: "example-hero", preset: "示例角色A", params: { ar:
 | 每次生成的档案 | 同目录同名 `.json` |
 
 **配方是纯 YAML，可以直接发给别人。** 他放进 `recipes/` 就有了你的风格。
+
+---
+
+## 许可
+
+PolyForm Shield 1.0.0 —— 任何用途都能用（含商业项目），
+但不能拿它去做与作者竞争的产品（出售、换壳、功能相同的同类工具，免费提供也算）。
+
+正式条款见仓库根 [LICENSE](../../../LICENSE)，中文说明见 [NOTICE.md](../../../NOTICE.md)。
