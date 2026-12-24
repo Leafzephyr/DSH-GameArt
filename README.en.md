@@ -24,6 +24,13 @@ Requirements: Python **≥ 3.10** and `pip install -r requirements.txt` (Pillow)
 
 Restart DSH afterwards; a **游绘** tab appears in the right sidebar.
 
+> Updating from 0.4.0 can fail at "停止并移除 0.4.0": 0.4.0 was a broken package, and
+> a leftover manual row `dsh-youhui-plugin` in `~/.dsh/profiles/<profile>/cordis.patch.yml`
+> makes the removal fail with `Cannot find package '@leafzephyr/dsh-youhui'`.
+> Back up that file, delete the leftover row, then add `@leafzephyr/dsh-youhui` from
+> the Plugins page. The GitHub repo is source only (for the `link:` dev install);
+> install through npm. Data lives in `~/.dsh/youhui/` (changeable in Settings → 存储与备份).
+
 ## What it does
 
 | | |

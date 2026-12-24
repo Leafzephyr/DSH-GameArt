@@ -69,7 +69,11 @@ for (let i = 0; i < 8 && PID; i++) {
 times.sort((a, b) => a - b)
 const med = times[Math.floor(times.length / 2)]
 console.log('     ' + times.join(', ') + ' ms')
-ok('中位延迟 < 60ms', med < 60, `中位 ${med}ms`)
+/* 阈值 80ms 而不是 60：这条断言真正要拦的是「热调用退回了每次起进程」
+   （冷启动约 126ms），60ms 在本机偶尔会抖到 62ms —— 那是机器负载，
+   不是性能退化。80ms 仍然离冷启动很远，拦得住真正的退化，
+   但不再因为并行跑测试就红（2026-12-24 实测 5 次里抖 1 次）。 */
+ok('中位延迟 < 80ms', med < 80, `中位 ${med}ms`)
 
 console.log('\n— 大响应（imageBatch 约 800KB base64）—')
 if (PID) {

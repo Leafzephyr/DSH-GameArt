@@ -16,8 +16,13 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import random
+import shutil
+import struct
+import subprocess
 import time
+import wave
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -129,3 +134,69 @@ def generate(prompt: str, size: str, model: str, out_stem: Path,
         "raw": {"mode": "mock", "count": cnt,
                 "note": "本地占位图，没花钱"},
     }
+
+
+def audio(prompt: str, out_stem: Path, seconds: float = 2.0) -> dict:
+    """
+    MOCK 音频：写一个**真能播**的 WAV（纯正弦，音量很小）。
+
+    为什么不假装：音频不需要编码器，标准库就能写 —— 造一个假文件反而不如真的。
+    音高由提示词决定，不同请求听起来不一样，方便确认"确实是这一条的结果"。
+    """
+    seconds = max(0.5, min(10.0, float(seconds or 2.0)))
+    rate = 16000
+    total = int(rate * seconds)
+    seed = hashlib.md5(prompt.encode("utf-8")).hexdigest()
+    f0 = 220 + (int(seed[:4], 16) % 220)
+
+    p = out_stem.parent / f"{out_stem.name}.wav"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        buf = bytearray()
+        fade = max(1, int(rate * 0.05))
+        for i in range(total):
+            env = min(1.0, i / fade, (total - i) / fade)
+            buf += struct.pack("<h", int(3000 * env * math.sin(2 * math.pi * f0 * i / rate)))
+        w.writeframes(bytes(buf))
+
+    return {"b64": [], "url": [], "files": [p],
+            "raw": {"mode": "mock", "count": 1, "kind": "audio",
+                    "note": "本地占位音（纯正弦，没花钱）"}}
+
+
+def video(prompt: str, size: str, model: str, out_stem: Path,
+          seconds: float = 2.0) -> dict:
+    """
+    MOCK 视频：装了 ffmpeg 就出**真的能播**的 mp4（静止占位画面），
+    没装就只出首帧占位图，并在 raw 里说清楚。
+
+    为什么不塞一个假 mp4 当占位：播不出来的文件会让卡片显示「打不开」，
+    比没有更糟。宁可降级 + 说明。
+    """
+    poster = out_stem.parent / f"{out_stem.name}.png"
+    fake_image(prompt, size, model, 0, poster)
+
+    ff = shutil.which("ffmpeg")
+    if ff:
+        mp4 = out_stem.parent / f"{out_stem.name}.mp4"
+        try:
+            subprocess.run(
+                [ff, "-y", "-loop", "1", "-i", str(poster),
+                 "-t", str(max(1.0, seconds)), "-r", "24",
+                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                 "-pix_fmt", "yuv420p", str(mp4)],
+                check=True, capture_output=True, timeout=60)
+            poster.unlink(missing_ok=True)
+            return {"b64": [], "url": [], "files": [mp4],
+                    "raw": {"mode": "mock", "count": 1, "kind": "video",
+                            "note": "本地占位视频（ffmpeg 合成，没花钱）"}}
+        except Exception:                                     # noqa: BLE001
+            pass                                              # 失败就退回只给首帧
+
+    return {"b64": [], "url": [], "files": [poster],
+            "raw": {"mode": "mock", "count": 1, "kind": "video", "posterOnly": True,
+                    "note": "MOCK 视频只出首帧占位（这台机器没有 ffmpeg）；"
+                            "真跑会落 mp4"}}

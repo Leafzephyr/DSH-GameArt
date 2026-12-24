@@ -10,7 +10,7 @@
  *
  * 跑：node plugin/youhui/test-render.mjs
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -51,6 +51,26 @@ const React = {
 }
 
 // ---------- 抓模块 ----------
+/* 先查 client.js 有没有落后于 client-src/。
+   忘了跑 `node tools/build_client.mjs` 时，测的是旧代码 —— 那比测不过更糟：
+   会给你一个假的"通过"。所以这里直接红，并且把该跑的命令写清楚。 */
+{
+  const dir = join(HERE, 'client-src')
+  if (existsSync(dir)) {
+    const parts = readdirSync(dir).filter((f) => f.endsWith('.js')).sort()
+      .map((f) => readFileSync(join(dir, f), 'utf-8'))
+    // 构建产物 = 头部横幅 + 各分片按名拼接。这里不抄横幅文本（抄了就会分叉），
+    // 只要求 client.js **以**拼接结果结尾。
+    const joined = parts.join('')
+    const have = readFileSync(join(HERE, 'client.js'), 'utf-8')
+    if (!have.endsWith(joined)) {
+      console.error('\n✗ client.js 与 client-src/ 不一致（改了源码没构建？）')
+      console.error('  跑：node tools/build_client.mjs')
+      process.exit(1)
+    }
+  }
+}
+
 const src = readFileSync(join(HERE, 'client.js'), 'utf-8')
 let captured = null
 globalThis.window = {
@@ -108,7 +128,7 @@ const registeredTools = []
 const registeredTabs = []          // 侧栏标签页的原始注册参数（用来查宿主契约）
 const tabsContract = { fails: [] }
 let failed = 0
-function makeCtx() {
+function makeCtx(overrides = {}) {
   const store = new Map()
   const services = {
     connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
@@ -134,7 +154,7 @@ function makeCtx() {
         return () => {}
       },
     },
-    sidebarRight: { openTab: () => {} },
+    sidebarRight: overrides.sidebarRight || { openTab: () => {} },
     shortcuts: { register: () => () => {} },
   }
   return {
@@ -726,10 +746,14 @@ console.log('\n— 媒体卡片 —')
     /* 视频卡先显示首帧封面，而不是一片空 */
     ['视频封面走前端截帧', /const capturePoster = async/.test(srcM)
       && /videoPoster/.test(srcM)],
-    ['没有封面时兜底占位', /className: 'yc-media ' \+ media \+ \(poster/.test(srcM)],
-    /* 视频铺满整张卡，不留黑边 */
-    ['视频铺满卡片不露黑边', /\.yc-media\.playing video\{position:absolute;inset:0/.test(srcM)],
-  ]
+      ['没有封面时兜底占位', /className: 'yc-media ' \+ media \+ \(poster/.test(srcM)],
+      /* 视频铺满整张卡，不留黑边 */
+      ['视频铺满卡片不露黑边', /\.yc-media\.playing video\{position:absolute;inset:0/.test(srcM)],
+      /* 有封面的视频卡：右下角一个圆键，唯一要点的东西 */
+      ['有封面时播放键在右下角', /\.yc-media\.hasposter \.playbtn\{\s*position:absolute;right:7px;bottom:7px/
+        .test(srcM)],
+      ['有封面时不画文件名', /poster \? null : h\('div', \{ className: 'nm2' \}/.test(srcM)],
+    ]
   let bad = 0
   for (const [name, okOne] of media) {
     if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
@@ -1107,6 +1131,278 @@ console.log('\n— 卡片名字 —')
   }
 }
 
+// ---------- 视频卡片：有封面时不画文件名，只留右下角播放键 ----------
+console.log('\n— 视频卡片（有封面）—')
+{
+  const rpcV = { call: async () => ({ ok: true, value: {} }) }
+  const C = mod.__makeCanvas(React, rpcV, async () => ({}))
+  const props = { mode: 'full', pid: 'p1', rpc: rpcV, onClose: noop }
+  const renderVia = (Comp, pr) =>
+    expand({ $$el: true, type: Comp, props: pr, children: [] })
+
+  states.length = 0
+  try { renderVia(C, props) } catch {}
+  // srcs 的初值是 {}（画布里唯一一个空对象 state）：塞一张封面进去
+  const srcIdx = states.findIndex((v) => v && typeof v === 'object'
+    && !Array.isArray(v) && Object.keys(v).length === 0)
+  if (srcIdx >= 0) {
+    states[srcIdx] = { 'x/clip_004520.mp4': 'data:image/png;base64,AA' }
+  }
+  const nodeIdx = states.findIndex((v) => v === null)
+  states[nodeIdx] = [{
+    id: 'v', path: 'x/clip_004520.mp4', media: 'video', kind: 'image',
+    type: 'asset', label: '视频', stage: 'draft', x: 0, y: 0, w: 260, h: 150,
+    aspect: 16 / 9, archive: null, name: '', cfg: null, params: null,
+  }]
+
+  try {
+    const flat = JSON.stringify(renderVia(C, props))
+    const noName = !flat.includes('clip_004520')
+    const hasPlay = flat.includes('▶')
+    console.log(`  ✓ 有封面：不画文件名=${noName}  播放键在=${hasPlay}`)
+    if (!noName || !hasPlay) {
+      failed++
+      console.error('     ✗ 有封面的视频卡应该只剩画面 + 播放键')
+    }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 视频卡片: ${e.constructor.name}: ${e.message}`)
+  }
+}
+
+// ---------- 生图卡片上的模型下拉 ----------
+console.log('\n— 生图卡片的模型下拉 —')
+{
+  const mk = (choices) => {
+    const rpcM = { call: async () => ({ ok: true, value: {} }) }
+    const C = mod.__makeCanvas(React, rpcM, async () => ({}))
+    return { C, props: {
+      mode: 'full', pid: 'p1', rpc: rpcM, onClose: noop,
+      modelChoices: choices,
+    } }
+  }
+  const gen = (cfg) => ({
+    id: 'g', path: '', assetId: '', kind: 'gen', type: 'gen',
+    label: '生图', stage: 'draft', x: 0, y: 0, w: 220, h: 160,
+    aspect: null, archive: null, name: '', cfg, params: null,
+  })
+
+  // 1) 设置里勾了模型 → 卡片上出现下拉，默认项是「跟随设置」
+  try {
+    const { C, props } = mk([
+      { pid: 'apimart', id: 'midjourney', label: 'APIMart' },
+      { pid: 'apimart', id: 'seedream-5-5', label: 'APIMart' },
+    ])
+    states.length = 0
+    const renderVia = (Comp, pr) =>
+      expand({ $$el: true, type: Comp, props: pr, children: [] })
+    try { renderVia(C, props) } catch {}
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = [gen({ prompt: 'p', model: '', provider: '' })]
+    const flat = JSON.stringify(renderVia(C, props))
+    const okd = flat.includes('跟随设置') && flat.includes('midjourney')
+    console.log(`  ✓ 勾了模型 → 卡片可选=${okd}`)
+    if (!okd) { failed++; console.error('     ✗ 卡片上没出现模型下拉') }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 模型下拉: ${e.constructor.name}: ${e.message}`)
+  }
+
+  // 2) 一个都没勾 → 一个下拉都不画（只剩「跟随设置」的文字回退）
+  try {
+    const { C, props } = mk([])
+    states.length = 0
+    const renderVia = (Comp, pr) =>
+      expand({ $$el: true, type: Comp, props: pr, children: [] })
+    try { renderVia(C, props) } catch {}
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = [gen({ prompt: 'p', model: '', provider: '' })]
+    const flat = JSON.stringify(renderVia(C, props))
+    // 卡片头部的「跟随设置」文字本来就在，所以这里看的是「多出来一个 select」
+    const okn = !flat.includes('只列设置里勾选的图像模型')
+    console.log(`  ✓ 没勾模型 → 不画下拉=${okn}`)
+    if (!okn) { failed++; console.error('     ✗ 没勾模型却也画了下拉') }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 空模型列表: ${e.constructor.name}: ${e.message}`)
+  }
+
+  // 3) 卡片选过的模型后来被取消勾选 → 仍如实显示，不许回落成「跟随设置」
+  try {
+    const { C, props } = mk([{ pid: 'apimart', id: 'seedream-5-5', label: 'APIMart' }])
+    states.length = 0
+    const renderVia = (Comp, pr) =>
+      expand({ $$el: true, type: Comp, props: pr, children: [] })
+    try { renderVia(C, props) } catch {}
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = [gen({ prompt: 'p', model: 'midjourney', provider: 'apimart' })]
+    const flat = JSON.stringify(renderVia(C, props))
+    const okx = flat.includes('已不在勾选里')
+    console.log(`  ✓ 选过的模型被取消勾选 → 如实标注=${okx}`)
+    if (!okx) { failed++; console.error('     ✗ 下拉回落到「跟随设置」了，等于骗人') }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 取消勾选的模型: ${e.constructor.name}: ${e.message}`)
+  }
+
+  // 4) 类型 = 视频：模型只列视频模型，参数换成视频那套（720p / 自适应 / 时长）
+  try {
+    const { C, props } = mk([
+      { pid: 'apimart', id: 'seedream-5-5', label: 'APIMart', kind: 'image' },
+      { pid: 'apimart', id: 'seedance-2.5', label: 'APIMart', kind: 'video' },
+    ])
+    states.length = 0
+    const renderVia = (Comp, pr) =>
+      expand({ $$el: true, type: Comp, props: pr, children: [] })
+    try { renderVia(C, props) } catch {}
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = [gen({ prompt: 'p', kind: 'video' })]
+    const flat = JSON.stringify(renderVia(C, props))
+    const checks = [
+      ['三个类型标签都在', ['图片', '视频', '音频'].every((x) => flat.includes(x))],
+      ['只列视频模型', flat.includes('seedance-2.5') && !flat.includes('seedream-5-5')],
+      ['视频分辨率档位', flat.includes('720p') && flat.includes('1080p')],
+      ['视频比例是 adaptive', flat.includes('adaptive')],
+      ['有「时长」选项', flat.includes('"duration"') || flat.includes('-1')],
+      ['不出现图片档位', !flat.includes('"2K"')],
+    ]
+    const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 卡片类型=视频：${checks.length - miss.length}/${checks.length} 项`)
+    if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 视频卡: ${e.constructor.name}: ${e.message}`)
+  }
+
+  // 5) 类型 = 图片：还是原来那套（1K/2K/4K + 自动比例）
+  try {
+    const { C, props } = mk([
+      { pid: 'apimart', id: 'seedream-5-5', label: 'APIMart', kind: 'image' },
+      { pid: 'apimart', id: 'seedance-2.5', label: 'APIMart', kind: 'video' },
+    ])
+    states.length = 0
+    const renderVia = (Comp, pr) =>
+      expand({ $$el: true, type: Comp, props: pr, children: [] })
+    try { renderVia(C, props) } catch {}
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = [gen({ prompt: 'p' })]
+    const flat = JSON.stringify(renderVia(C, props))
+    const checks = [
+      ['只列图片模型', flat.includes('seedream-5-5') && !flat.includes('seedance-2.5')],
+      ['图片分辨率档位', flat.includes('"1K"') && flat.includes('"2K"') && flat.includes('"4K"')],
+      ['没有视频档位', !flat.includes('720p')],
+    ]
+    const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 卡片类型=图片：${checks.length - miss.length}/${checks.length} 项`)
+    if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 图片卡: ${e.constructor.name}: ${e.message}`)
+  }
+
+  // 6) 视频卡上残留了图片模型 → **不许出现在下拉里**，只给一个「类型不符」可清掉
+  try {
+    const { C, props } = mk([
+      { pid: 'apimart', id: 'gpt-image-2.5-ext', label: 'APIMart', kind: 'image' },
+      { pid: 'apimart', id: 'seedance-2.5', label: 'APIMart', kind: 'video' },
+    ])
+    states.length = 0
+    const renderVia = (Comp, pr) =>
+      expand({ $$el: true, type: Comp, props: pr, children: [] })
+    try { renderVia(C, props) } catch {}
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = [gen({
+      prompt: 'p', kind: 'video',
+      model: 'gpt-image-2.5-ext', provider: 'apimart',
+    })]
+    const tree = renderVia(C, props)
+
+    // 找出模型那个下拉（只按 title 认，别按位置猜）
+    const picks = []
+    ;(function walk(node) {
+      if (!node) return
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (node.type === 'select'
+        && String((node.props || {}).title || '').indexOf('只列设置里勾选的') >= 0) {
+        picks.push(node)
+      }
+      ;(node.children || []).forEach(walk)
+    })(tree)
+
+    const selStr = JSON.stringify(picks[0] || null)
+    const flat = JSON.stringify(tree)
+    const checks = [
+      ['下拉里没有图片模型', !selStr.includes('gpt-image-2.5-ext')],
+      ['下拉里有视频模型', selStr.includes('seedance-2.5')],
+      ['给出「类型不符」提示', flat.includes('类型不符')],
+    ]
+    const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 跨类型残留：${checks.length - miss.length}/${checks.length} 项`)
+    if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 跨类型残留: ${e.constructor.name}: ${e.message}`)
+  }
+
+  // 7) 卡片上要能看见「这一下多少钱」，并且有「预览」入口
+  try {
+    const { C, props } = mk([
+      { pid: 'apimart', id: 'midjourney', label: 'APIMart', kind: 'image',
+        price: 0.0563, priceFrom: false, currency: 'USD' },
+      { pid: 'apimart', id: 'no-price', label: 'APIMart', kind: 'image',
+        price: null, priceFrom: false, currency: 'USD' },
+    ])
+    states.length = 0
+    const renderVia = (Comp, pr) =>
+      expand({ $$el: true, type: Comp, props: pr, children: [] })
+    try { renderVia(C, props) } catch {}
+    const nodeIdx = states.findIndex((v) => v === null)
+    // 没指定模型 → 用同类第一个（midjourney，有价）
+    states[nodeIdx] = [gen({ prompt: 'p', n: 2 })]
+    const flat = JSON.stringify(renderVia(C, props))
+
+    // 指定一只没价的模型 → 应当说「单价未公开」，而不是显示 $0 或什么都不显示
+    states[nodeIdx] = [gen({ prompt: 'p', provider: 'apimart', model: 'no-price' })]
+    const flat2 = JSON.stringify(renderVia(C, props))
+
+    const checks = [
+      ['有「预览」入口', flat.includes('预览')],
+      ['显示单价（含张数换算）', flat.includes('$0.1126') && flat.includes('× 2')],
+      ['没价时说「单价未公开」', flat2.includes('单价未公开')],
+      ['没价时不编 0', !flat2.includes('$0')],
+    ]
+    const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 花费与预览入口：${checks.length - miss.length}/${checks.length} 项`)
+    if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 花费显示: ${e.constructor.name}: ${e.message}`)
+  }
+}
+
+// ---------- 发请求前的预览面板 ----------
+console.log('\n— 预览面板 —')
+{
+  const srcPv = readFileSync(join(HERE, 'client.js'), 'utf-8')
+  const pv = [
+    ['面板标题', /这次要发什么/.test(srcPv)],
+    ['花费一行', /line\('花费', money\)/.test(srcPv)],
+    ['提示词全文', /提示词全文（/.test(srcPv)],
+    ['参考图位次', /图片\$\{r\.order\} = \$\{r\.name\}/.test(srcPv)],
+    ['能直接开跑', /就按这个生成/.test(srcPv)],
+    ['关键布局内联（样式表丢了也是弹层）',
+      /position: 'fixed', inset: 0, zIndex: 70/.test(srcPv)],
+    ['走 portal 挂 body', /renderPreview\(\)/.test(srcPv)
+      && /createPortal && typeof document !== 'undefined' && document\.body/.test(srcPv)],
+  ]
+  let bad = 0
+  for (const [name, okOne] of pv) {
+    if (!okOne) { bad++; console.error(`  ✗ ${name}`) }
+  }
+  if (bad) failed += bad
+  else console.log(`  ✓ 预览面板 ${pv.length}/${pv.length} 项`)
+}
+
 // ---------- 渲染 ArchivePanel ----------
 console.log('\n— 档案面板 —')
 {
@@ -1175,7 +1471,16 @@ console.log('\n— 设置页 —')
       volcengine: { key_set: false, model: 'doubao-seedream-3-0-t2i', base: 'https://ark.cn' },
       dashscope: { key_set: false, model: 'wanx2.1-t2i-turbo', base: 'https://dashscope.aliyuncs.com' },
       openai: { key_set: false, model: 'gpt-image-1', base: 'https://api.openai.com/v1' },
-      apimart: { key_set: true, model: 'midjourney', base: 'https://api.apib.ai/v1' },
+      apimart: { key_set: true, model: 'midjourney', base: 'https://api.apib.ai/v1',
+        catalog: { at: '', source: 'saved', items: [
+          { id: 'midjourney', kind: 'image', on: true, price: 0.0563, priceFrom: false },
+          { id: 'seedream-5-5', kind: 'image', on: true, price: 0.035, priceFrom: false },
+          { id: 'seedance-2.5', kind: 'video', on: false },
+          { id: 'claude-opus-4-8', kind: 'llm', on: false },
+          { id: 'gpt-image-2.5-ext', kind: 'image', on: false, price: 0.010625, priceFrom: true },
+        ], priceMeta: { unit: '次', currency: 'USD', rate: 7.3, at: '' } },
+        picked: ['midjourney', 'seedream-5-5'],
+        kinds: { image: 2, video: 0, audio: 0, llm: 0, unknown: 0 } },
       custom: { key_set: false, model: '', base: '' },
     },
     llm: { model: 'deepseek-chat', key_set: true },
@@ -1207,9 +1512,24 @@ console.log('\n— 设置页 —')
       // cat 是初值 'overview' 的字符串槽
       const catIdx = states.findIndex((v) => v === 'overview')
       if (catIdx >= 0 && patch.cat) states[catIdx] = patch.cat
-      // selPid 是空字符串槽（draft 是对象，err 也是空串但排前面）
-      const selIdx = states.findIndex((v, k) => v === '' && k > catIdx)
-      if (selIdx >= 0 && patch.selPid) states[selIdx] = patch.selPid
+        // selPid 是空字符串槽（draft 是对象，err 也是空串但排前面）
+        const selIdx = states.findIndex((v, k) => v === '' && k > catIdx)
+        if (selIdx >= 0 && patch.selPid) states[selIdx] = patch.selPid
+        /* c 填过之后剩下的 null 槽，按声明顺序：
+           st / stDlg / stExport / env / pk —— 从尾往前数是 -5/-4/-3/-2/-1。
+           这样测试注入不依赖绝对下标，新增状态只要还在 pk 前面就不受影响。 */
+        {
+          const nulls = states.map((v, k) => (v === null ? k : -1)).filter((k) => k >= 0)
+          const slot = (backFromEnd, value) => {
+            if (value === undefined || nulls.length < backFromEnd) return
+            states[nulls[nulls.length - backFromEnd]] = value
+          }
+          slot(5, patch.st)
+          slot(4, patch.stDlg)
+          slot(3, patch.stExport)
+          slot(2, patch.env)
+          slot(1, patch.pk)
+        }
       return { tree: renderVia(SV, base), catIdx }
     }
 
@@ -1275,6 +1595,129 @@ console.log('\n— 设置页 —')
       console.error(`  ✗ 拉取模型: ${e.constructor.name}: ${e.message}`)
     }
 
+    // 3.6) 详情里的模型目录：勾了几个 + 分类摘要 + 两个入口
+    try {
+      const flat = JSON.stringify(renderWith({ cat: 'image', selPid: 'apimart' }).tree)
+      const checks = [
+        ['已勾选数量', flat.includes('已勾选 2')],
+        ['分类摘要', flat.includes('图像 2')],
+        ['拉取模型入口', flat.includes('拉取模型')],
+        // 只有一个入口：拉取本身就弹清单，不再多一步「选择模型」
+        ['没有多余的「选择模型」', !flat.includes('选择模型…')],
+      ]
+      const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+      console.log(`  ✓ 模型目录：${checks.length - miss.length}/${checks.length} 项`)
+      if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+    } catch (e) {
+      failed++
+      console.error(`  ✗ 模型目录: ${e.constructor.name}: ${e.message}`)
+    }
+
+    // 3.7) 选择器弹层：分类 tab / 搜索 / 勾选 / 改分类 / 设默认 / 完成
+    try {
+      const flat = JSON.stringify(renderWith({
+        cat: 'image', selPid: 'apimart',
+        pk: {
+          pid: 'apimart',
+          items: [
+            { id: 'midjourney', kind: 'image', on: true },
+            { id: 'seedream-5-5', kind: 'image', on: true },
+            { id: 'seedance-2.5', kind: 'video', on: false },
+            { id: 'claude-opus-4-8', kind: 'llm', on: false },
+          ],
+          model: 'midjourney', tab: 'all', q: '',
+        },
+      }).tree)
+      const checks = [
+        ['弹层标题', flat.includes('选择模型')],
+        ['分类 tab 全部', flat.includes('全部 4')],
+        ['分类 tab 图像', flat.includes('图像 2')],
+        ['四个模型都在', ['midjourney', 'seedream-5-5', 'seedance-2.5', 'claude-opus-4-8']
+          .every((n) => flat.includes(n))],
+        ['默认模型标出来', flat.includes('默认')],
+        ['搜索框', flat.includes('搜索模型名')],
+        ['已勾选计数', flat.includes('已勾选 2')],
+        ['取消 / 完成', flat.includes('取消') && flat.includes('完成')],
+        // 关键布局必须是内联的：样式表没注入/是旧的，弹层也得立得起来、
+        // 底部按钮也得看得见（否则用户看到的就是"没有保存按钮"）
+        ['内联 fixed 定位', flat.includes('"position":"fixed"')],
+        ['内联最大高度', flat.includes('"maxHeight":"84vh"')],
+      ]
+      const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+      console.log(`  ✓ 选择器弹层：${checks.length - miss.length}/${checks.length} 项`)
+      if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+    } catch (e) {
+      failed++
+      console.error(`  ✗ 选择器: ${e.constructor.name}: ${e.message}`)
+    }
+
+    // 3.8) 切到「视频」分类：只应该剩视频模型
+    //      （不能拿 midjourney 当反例 —— 详情区「默认模型」输入框里也有这个名字）
+    try {
+      const flat = JSON.stringify(renderWith({
+        cat: 'image', selPid: 'apimart',
+        pk: {
+          pid: 'apimart',
+          items: [
+            { id: 'midjourney', kind: 'image', on: true },
+            { id: 'seedance-2.5', kind: 'video', on: false },
+            { id: 'claude-opus-4-8', kind: 'llm', on: false },
+          ],
+          model: 'midjourney', tab: 'video', q: '',
+        },
+      }).tree)
+      const okV = flat.includes('seedance-2.5') && !flat.includes('claude-opus-4-8')
+      console.log(`  ✓ 分类筛选：视频 tab 只留视频模型=${okV}`)
+      if (!okV) { failed++; console.error('     ✗ 分类筛选没生效') }
+    } catch (e) {
+      failed++
+      console.error(`  ✗ 分类筛选: ${e.constructor.name}: ${e.message}`)
+    }
+
+    // 3.9) 设置页要能看见「已勾选哪几只」，每行带分类 / 价格 / 移除
+    try {
+      const flat = JSON.stringify(renderWith({ cat: 'image', selPid: 'apimart' }).tree)
+      const checks = [
+        ['列出已勾选的模型名', flat.includes('midjourney') && flat.includes('seedream-5-5')],
+        ['每行可移除', flat.includes('移除')],
+        ['价格显示', flat.includes('$0.0563') && flat.includes('$0.035')],
+        ['分类标签', flat.includes('图像')],
+      ]
+      const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+      console.log(`  ✓ 已选模型列表：${checks.length - miss.length}/${checks.length} 项（含价格/移除）`)
+      if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+    } catch (e) {
+      failed++
+      console.error(`  ✗ 已选列表: ${e.constructor.name}: ${e.message}`)
+    }
+
+    // 3.10) 弹层里也要带价：有价的显示数字，没价的显示「—」（不编）
+    try {
+      const flat = JSON.stringify(renderWith({
+        cat: 'image', selPid: 'apimart',
+        pk: {
+          pid: 'apimart',
+          items: [
+            { id: 'midjourney', kind: 'image', on: true, price: 0.0563 },
+            { id: 'gpt-image-2.5-ext', kind: 'image', on: false, price: 0.010625, priceFrom: true },
+            { id: 'seedance-2.5', kind: 'video', on: false },
+          ],
+          model: 'midjourney', tab: 'all', q: '',
+        },
+      }).tree)
+      const checks = [
+        ['有价显示', flat.includes('$0.0563')],
+        ['取变体最低价标「起」', flat.includes('$0.0106 起')],
+        ['没价显示「—」', flat.includes('"—"')],
+      ]
+      const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+      console.log(`  ✓ 弹层带价：${checks.length - miss.length}/${checks.length} 项`)
+      if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+    } catch (e) {
+      failed++
+      console.error(`  ✗ 弹层价格: ${e.constructor.name}: ${e.message}`)
+    }
+
     // 4) 对话模型
     try {
       const flat = JSON.stringify(renderWith({ cat: 'chat' }).tree)
@@ -1292,12 +1735,133 @@ console.log('\n— 设置页 —')
       const oka = flat.includes('config/settings.json') && flat.includes('明文')
       console.log(`  ✓ 高级：配置路径 + 明文提示=${oka}`)
       if (!oka) { failed++; console.error('     ✗ 高级内容不对') }
-    } catch (e) {
-      failed++
-      console.error(`  ✗ 高级: ${e.constructor.name}: ${e.message}`)
+      } catch (e) {
+        failed++
+        console.error(`  ✗ 高级: ${e.constructor.name}: ${e.message}`)
+      }
+
+      // 6) 环境体检：没检过 → 有入口；检完 → 逐项状态 / 说明 / 改法
+      try {
+        const flat0 = JSON.stringify(renderWith({ cat: 'advanced' }).tree)
+        const flat1 = JSON.stringify(renderWith({
+          cat: 'advanced', env: { loading: true, data: null, error: '' },
+        }).tree)
+        const flat2 = JSON.stringify(renderWith({
+          cat: 'advanced',
+          env: {
+            loading: false, error: '',
+            data: {
+              ok: true, fail: 1, warn: 1,
+              checks: [
+                { key: 'python', label: 'Python', state: 'ok', detail: '3.12.0', hint: '' },
+                { key: 'ffmpeg', label: 'ffmpeg', state: 'warn', detail: '没找到',
+                  hint: '不需要装；想要能播的 MOCK 视频再装' },
+                { key: 'pillow', label: 'Pillow', state: 'fail', detail: '没装',
+                  hint: 'pip install Pillow' },
+              ],
+            },
+          },
+        }).tree)
+        const checks = [
+          ['没检过也有入口', flat0.includes('开始检查') && flat0.includes('环境体检')],
+          ['检查中状态', flat1.includes('检查中')],
+          ['逐项：通过', flat2.includes('Python') && flat2.includes('3.12.0')],
+          ['逐项：注意', flat2.includes('ffmpeg') && flat2.includes('注意')],
+          ['逐项：不通', flat2.includes('Pillow') && flat2.includes('不通')],
+          ['给出改法', flat2.includes('pip install Pillow')],
+          ['汇总', flat2.includes('1/3 项通过') && flat2.includes('1 项不通')],
+          ['可重新检查', flat2.includes('重新检查')],
+        ]
+        const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+        console.log(`  ✓ 环境体检：${checks.length - miss.length}/${checks.length} 项`)
+        if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+      } catch (e) {
+        failed++
+        console.error(`  ✗ 环境体检: ${e.constructor.name}: ${e.message}`)
+      }
+
+      // 7) 存储与备份：位置（旧位置/默认/配置指定）、用量、导出/导入入口、对话框
+      try {
+        const stLegacy = {
+          loading: false, error: '',
+          data: {
+            ok: true, kind: 'legacy', root: 'D:/YouhuiDemo',
+            defaultRoot: 'C:/Users/x/.dsh/youhui', legacyRoot: 'D:/YouhuiDemo',
+            configuredRoot: '', anchor: 'C:/Users/x/.dsh/youhui',
+            stats: { ok: true, projects: 3, files: 42, bytes: 7864320 },
+          },
+        }
+        const flat0 = JSON.stringify(renderWith({ cat: 'storage', st: { loading: true } }).tree)
+        const flat1 = JSON.stringify(renderWith({ cat: 'storage', st: stLegacy }).tree)
+        const flatCfg = JSON.stringify(renderWith({
+          cat: 'storage',
+          st: { loading: false, error: '', data: { ...stLegacy.data, kind: 'config', configuredRoot: 'D:/x' } },
+        }).tree)
+        const flatDef = JSON.stringify(renderWith({
+          cat: 'storage',
+          st: { loading: false, error: '', data: { ...stLegacy.data, kind: 'default', root: 'C:/Users/x/.dsh/youhui' } },
+        }).tree)
+        const flatDlgChange = JSON.stringify(renderWith({
+          cat: 'storage', st: stLegacy,
+          stDlg: { mode: 'change', path: '', copy: true, busy: false, error: '' },
+        }).tree)
+        const flatDlgImport = JSON.stringify(renderWith({
+          cat: 'storage', st: stLegacy,
+          stDlg: {
+            mode: 'import', file: null, fileName: '', fileSize: 0,
+            target: '', busy: false, error: '', progress: 0,
+          },
+        }).tree)
+        const flatImportFile = JSON.stringify(renderWith({
+          cat: 'storage', st: stLegacy,
+          stDlg: {
+            mode: 'import', file: { name: 'youhui-backup-x.zip' },
+            fileName: 'youhui-backup-x.zip', fileSize: 2048000,
+            target: 'D:/NewYouhui', busy: false, error: '', progress: 0,
+          },
+        }).tree)
+        const flatExported = JSON.stringify(renderWith({
+          cat: 'storage', st: stLegacy,
+          stExport: { file: 'D:/YouhuiDemo/exports/youhui-backup-x.zip', size: 4096, files: 9, projects: 3 },
+        }).tree)
+        const flatErrDlg = JSON.stringify(renderWith({
+          cat: 'storage', st: stLegacy,
+          stDlg: { mode: 'change', path: '', copy: true, busy: false, error: '目标位置里已经有 data/ —— 换一个空文件夹' },
+        }).tree)
+
+        const checks = [
+          ['加载中', flat0.includes('读取存储信息')],
+          ['显示当前位置', flat1.includes('D:/YouhuiDemo')],
+          ['旧位置有提示 + 迁移入口', flat1.includes('旧位置') && flat1.includes('迁移到默认位置')],
+          ['用量（项目/文件/大小）', flat1.includes('3 个项目') && flat1.includes('42 个文件') && flat1.includes('7.5 MB')],
+          ['导出/导入/更改位置入口', flat1.includes('导出备份') && flat1.includes('导入备份') && flat1.includes('更改位置…')],
+          ['默认位置不给迁移按钮', flatDef.includes('默认位置（独立目录）') && !flatDef.includes('迁移到默认位置')],
+          ['projectRoot 指定时不能在这里改', flatCfg.includes('projectRoot') && flatCfg.includes('这里改不了')],
+          ['导出完成显示路径', flatExported.includes('youhui-backup-x.zip') && flatExported.includes('拷到新电脑')],
+          ['导出位置显示 + 可选文件夹', flat1.includes('导出到')
+            && flat1.includes('D:/YouhuiDemo/exports') && flat1.includes('选择文件夹…')],
+          ['导出后可打开所在文件夹', flatExported.includes('打开所在文件夹')],
+          ['更改位置对话框', flatDlgChange.includes('更改存储位置') && flatDlgChange.includes('把当前数据复制过去')
+            && flatDlgChange.includes('确定更改')],
+          ['更改位置可直接选文件夹', flatDlgChange.includes('选择文件夹…')
+            && flatDlgChange.includes('不用复制路径')],
+          ['导入备份对话框', flatDlgImport.includes('导入备份') && flatDlgImport.includes('导入并切换')
+            && flatDlgImport.includes('不含 API key')],
+          ['导入：点选文件和文件夹（不用贴路径）', flatDlgImport.includes('选择备份文件…')
+            && flatDlgImport.includes('选择文件夹…') && !flatDlgImport.includes('备份文件路径')],
+          ['选中文件后显示名字与大小', flatImportFile.includes('youhui-backup-x.zip')
+            && flatImportFile.includes('2.0 MB')],
+          ['对话框错误显示', flatErrDlg.includes('目标位置里已经有 data/')],
+        ]
+        const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+        console.log(`  ✓ 存储与备份：${checks.length - miss.length}/${checks.length} 项`)
+        if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+      } catch (e) {
+        failed++
+        console.error(`  ✗ 存储与备份: ${e.constructor.name}: ${e.message}`)
+      }
     }
   }
-}
 
 // ---------- 渲染 Studio（首页）----------
 console.log('\n— 渲染 Studio（首页项目列表）—')
@@ -1318,6 +1882,115 @@ try {
 } catch (e) {
   failed++
   console.error(`  ✗ Studio: ${e.constructor.name}: ${e.message}`)
+}
+
+// ---------- 输入框旁的「游绘」入口：点一下关，再点一下开 ----------
+console.log('\n— 游绘入口按钮（开 / 关）—')
+{
+  const sb = {
+    expanded: true,
+    tab: { id: 't-youhui', kind: 'youhui-canvas' },
+    calls: [],
+    isExpanded() { return this.expanded },
+    active() { return this.tab },
+    openTab(kind) {
+      this.calls.push(['openTab', kind])
+      this.expanded = true
+      this.tab = { id: 't-youhui', kind }
+    },
+    hide(id) {
+      this.calls.push(['hide', id])
+      this.expanded = false
+    },
+  }
+  const ctx2 = makeCtx({ sidebarRight: sb })
+  mod.apply(ctx2, {})
+  const dock = registered.filter((r) => r.name === 'conversation.composer.dock').pop()
+  const el = dock && dock.comp ? dock.comp({}) : null
+  const onOpen = el && el.props ? el.props.onOpen : null
+  if (typeof onOpen !== 'function') {
+    failed++
+    console.error('  ✗ 找不到入口按钮的 onClick')
+  } else {
+    const checks = []
+    // 正显示游绘 → 先关
+    sb.expanded = true; sb.tab = { id: 't-youhui', kind: 'youhui-canvas' }; sb.calls = []
+    onOpen()
+    checks.push(['显示着游绘时点一下 → 收起', sb.calls.length === 1 && sb.calls[0][0] === 'hide'
+      && sb.calls[0][1] === 't-youhui' && sb.expanded === false])
+
+    // 再点一下 → 打开
+    sb.calls = []
+    onOpen()
+    checks.push(['收起后再点 → 打开游绘', sb.calls.length === 1
+      && sb.calls[0][0] === 'openTab' && sb.calls[0][1] === 'youhui-canvas'])
+
+    // 右侧栏开着、活动标签是别人的 → 不关别人的，把游绘叫出来
+    sb.expanded = true; sb.tab = { id: 't-other', kind: 'other-plugin' }; sb.calls = []
+    onOpen()
+    checks.push(['活动是别的标签 → 打开游绘而不是关掉', sb.calls.length === 1
+      && sb.calls[0][0] === 'openTab' && sb.calls[0][1] === 'youhui-canvas'])
+
+    // 侧栏收起状态 → 打开
+    sb.expanded = false; sb.calls = []
+    onOpen()
+    checks.push(['收起状态点 → 打开', sb.calls.length === 1 && sb.calls[0][0] === 'openTab'])
+
+    const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 入口开/关：${checks.length - miss.length}/${checks.length} 项`)
+    if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+  }
+}
+
+// ---------- 系统文件夹选择器：走 DSH 官方 remote.directoryPicker ----------
+console.log('\n— 文件夹选择器（pickDir）—')
+{
+  let result = { ok: true, value: 'D:/Picked/Folder' }
+  let calls = 0
+  const ctx3 = makeCtx()
+  ctx3.set('remote', { directoryPicker: { pick: async () => { calls++; return result } } })
+  mod.apply(ctx3, {})
+  const tab = registered.filter((r) => r.name === 'sidebar.right.pane.tab').pop()
+  const el = tab && typeof tab.comp === 'function' ? tab.comp({}) : null
+  const pickDir = el && el.props ? el.props.pickDir : null
+  if (typeof pickDir !== 'function') {
+    failed++
+    console.error('  ✗ apply 没有把 pickDir 传给 Studio')
+  } else {
+    const a = await pickDir()
+    result = { ok: true, value: null }
+    const b = await pickDir()
+    result = { ok: false, error: { message: 'no access' } }
+    const c = await pickDir()
+    const checks = [
+      ['拿到选中的路径', a.ok === true && a.path === 'D:/Picked/Folder'],
+      ['取消（null）→ 空路径，不是错误', b.ok === true && b.path === ''],
+      ['失败把消息带回来', c.ok === false && c.error.includes('no access')],
+      ['确实调了官方 directoryPicker.pick', calls === 3],
+      ['声明了 remote.directoryPicker 注入（Cordis 要求）',
+        Array.isArray(mod.inject) && mod.inject.includes('remote.directoryPicker')],
+      ['也声明了 remote 注入', Array.isArray(mod.inject) && mod.inject.includes('remote')],
+    ]
+    const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 文件夹选择：${checks.length - miss.length}/${checks.length} 项`)
+    if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+  }
+}
+
+// ---------- 宿主的导入上传 / 打开文件夹端点 ----------
+console.log('\n— 宿主端点（上传 / 打开文件夹）—')
+{
+  const hsrc = readFileSync(join(HERE, 'index.js'), 'utf-8')
+  const hchecks = [
+    ['分片上传端点', hsrc.includes("endpoint === 'backupUploadChunk'")],
+    ['上传完成端点', hsrc.includes("endpoint === 'backupUploadFinish'")],
+    ['打开文件夹端点', hsrc.includes("endpoint === 'openPath'")],
+    ['上传临时文件用完即删', hsrc.includes('unlinkSync(zipPath)')],
+    ['分片大小设上限', hsrc.includes('分片太大')],
+  ]
+  const miss = hchecks.filter(([, v]) => !v).map(([n]) => n)
+  console.log(`  ✓ 宿主端点：${hchecks.length - miss.length}/${hchecks.length} 项`)
+  if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
 }
 
 console.log('')

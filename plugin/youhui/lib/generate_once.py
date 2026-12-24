@@ -223,10 +223,19 @@ def main() -> int:
                          ensure_ascii=False))
         return 0
 
-    # 让 src/ 里的模块能被 import
-    src = os.path.join(root, "src")
-    if src not in sys.path:
-        sys.path.insert(0, src)
+    # 业务代码从插件自己这里找（开发=仓库 src，npm=lib/py），
+    # 并把 config/store/projects/genlib 的路径常量绑到数据根 root。
+    # 以前是 `<root>/src` —— 数据根一换（自定义存储位置）就 import 不到，
+    # 生成这一步就废了。
+    try:
+        import studio
+        studio._bootstrap(root)
+    except Exception as e:                                    # noqa: BLE001
+        print(json.dumps({"ok": False,
+                          "error": f"加载业务代码失败: {type(e).__name__}: {e}",
+                          "traceback": traceback.format_exc()[-800:]},
+                         ensure_ascii=False))
+        return 0
 
     # mock 开关：环境变量传入，config.py 会读。
     #
@@ -306,10 +315,44 @@ def main() -> int:
         data = cfg.load()
         pid_provider = str(req.get("provider") or "").strip() or data["active"]
         slot = data["providers"].get(pid_provider, {})
-        model = str(req.get("model") or "").strip() or slot.get("model") or ""
+        # 这次要出什么：图片 / 视频 / 音频。卡片上选的那个，优先于按模型名猜。
+        kind = str(req.get("kind") or "image").strip().lower()
+        if kind not in ("image", "video", "audio"):
+            kind = "image"
+
+        # 「跟随设置」跟到哪：**这一类**里第一个勾选的模型。
+        # （图片还是老规矩：先看供应商的默认模型，没配再取勾选的第一个。）
+        model = str(req.get("model") or "").strip()
         if not model:
-            print(json.dumps({"ok": False, "error": "还没选生图模型"},
-                             ensure_ascii=False))
+            if kind == "image":
+                model = str(slot.get("model") or "").strip()
+            model = model or cfg.default_of_kind(pid_provider, kind)
+        if not model:
+            label = cfg.KIND_LABEL.get(kind, kind)
+            print(json.dumps({
+                "ok": False,
+                "error": f"这次要出{label}，但还没选{label}模型",
+                "hint": "设置 → 生图供应商 →「拉取模型」，勾一只"
+                        f"{label}模型；或者在卡片上直接选。",
+            }, ensure_ascii=False))
+            return 0
+
+        # 类型对不上就当场拦住，别等接口回一句看不懂的 400。
+        # 分类是用户在设置页确认过的那份（ADR-0010），所以措辞要指向"去改分类或换模型"。
+        model_kind = cfg.model_kind(pid_provider, model)
+        allowed = {"image": ("image", "unknown"),
+                   "video": ("video", "image", "unknown"),
+                   "audio": ("audio", "video", "unknown")}[kind]
+        if model_kind not in allowed:
+            print(json.dumps({
+                "ok": False,
+                "error": f"这次要出{cfg.KIND_LABEL.get(kind, kind)}，"
+                         f"但「{model}」被标成"
+                         f"{cfg.KIND_LABEL.get(model_kind, model_kind)}模型",
+                "hint": "设置 → 生图供应商 → 选中这家 →「拉取模型」，"
+                        f"把它的分类改对，或者换一个{cfg.KIND_LABEL.get(kind, kind)}模型；"
+                        "也可以改卡片上的类型。",
+            }, ensure_ascii=False))
             return 0
 
         # 尺寸：给的是比例就用比例（APIMart 直接收 21:9 这种），否则按像素换算
@@ -318,6 +361,14 @@ def main() -> int:
             ar = params.get("ar", "")
             size = cfg.size_for_ar(pid_provider, ar, slot.get("size", "")) if ar \
                 else slot.get("size")
+
+        # 视频/音频的"尺寸"不是像素：
+        #   视频这家收比例（16:9 / adaptive），空着就自适应；
+        #   音频根本没有尺寸 —— 把 1024x1024 发过去只会换来一句看不懂的 400。
+        if kind == "video" and not size:
+            size = "adaptive"
+        elif kind == "audio":
+            size = ""
 
         # 参考图
         refs = req.get("refs") or []
@@ -333,15 +384,21 @@ def main() -> int:
             return 0
 
         extra = {}
-        for k in ("resolution", "quality", "watermark", "seed", "version"):
+        for k in ("resolution", "quality", "watermark", "seed", "version", "duration"):
             if req.get(k) not in (None, ""):
                 extra[k] = str(req[k])
 
-        # 分辨率档位必须大写（1K / 2K / 4K）—— 小写会被服务端判成非法值，
-        # 而报错信息只会说"参数不对"，很难看出是大小写问题。
-        res_tier = str(extra.get("resolution") or "").strip().upper()
-        if res_tier:
-            if res_tier in ("1K", "2K", "4K"):
+        # 分辨率：图片档位必须**大写**（1K/2K/4K，小写会被判非法，报错只说"参数不对"）；
+        # 视频档位反过来是**小写**（480p/720p/1080p/4k）。两套不能混。
+        res_raw = str(extra.get("resolution") or "").strip()
+        if kind == "video":
+            if res_raw:
+                extra["resolution"] = res_raw.lower()
+            else:
+                extra.pop("resolution", None)
+        else:
+            res_tier = res_raw.upper()
+            if res_tier and res_tier in ("1K", "2K", "4K"):
                 extra["resolution"] = res_tier
             else:
                 extra.pop("resolution", None)
@@ -354,7 +411,7 @@ def main() -> int:
 
         res = genlib.generate(pid_provider, model, raw_prompt, size, n_img,
                               recipe=recipe_id, preset=preset, options=params,
-                              image_urls=image_urls, extra=extra)
+                              image_urls=image_urls, extra=extra, kind=kind)
 
         rec = res.get("record") or {}
         files = res.get("files") or []
@@ -381,10 +438,16 @@ def main() -> int:
 
             size_hint = None
             try:
-                from PIL import Image
+                import store as _st
+                from pathlib import Path as _Path
                 first = os.path.join(root, files[0].replace("/", os.sep))
-                with Image.open(first) as im:
-                    size_hint = im.size
+                if _st.media_of(_Path(first)) == "video":
+                    # 视频要读容器头拿真实宽高（不装 ffmpeg 也能读）
+                    size_hint = _st.video_size(_Path(first))
+                else:
+                    from PIL import Image
+                    with Image.open(first) as im:
+                        size_hint = im.size
             except Exception:
                 size_hint = None
 
@@ -397,6 +460,8 @@ def main() -> int:
         print(json.dumps({
             "ok": True,
             "files": files,
+            "kind": kind,
+            "note": res.get("note") or rec.get("note") or "",
             "prompt": raw_prompt,
             "promptLength": len(raw_prompt),
             "size": size,

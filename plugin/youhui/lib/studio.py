@@ -19,28 +19,91 @@ import time
 import traceback
 
 
-def _bootstrap(root: str):
+_BOUND_ROOT: str | None = None
+
+
+def _code_dir() -> str:
+    """业务代码在哪 —— **与数据根无关**。
+
+    开发时：plugin/youhui/lib → 仓库根/src
+    npm 包：lib/py（随包自带的业务代码）
+
+    以前是拿 ``<root>/src`` 找代码。只要数据根不是仓库根（自定义存储位置、
+    或 npm 安装时数据在 ~/.dsh/youhui），就 import 不到 config —— 这条路
+    从来没真跑通过。现在代码只从插件自己这里找，数据根随便在哪都行。
     """
-    把 Python 业务代码挂上 import 路径。
+    here = os.path.dirname(os.path.abspath(__file__))
+    bundled = os.path.join(here, "py")
+    if os.path.isdir(bundled):
+        return bundled
+    # lib → youhui → plugin → 仓库根（三层上去）
+    repo_src = os.path.normpath(os.path.join(here, "..", "..", "..", "src"))
+    if os.path.isdir(repo_src):
+        return repo_src
+    return ""
 
-    两个来源，顺序有意义：
-      ① ``<root>/src``  —— 从仓库目录装的时候用它（改一行就生效，开发时就是这个）
-      ② ``<插件>/lib/py`` —— 从 npm 装的时候用它（代码随包走，不依赖外部仓库）
 
-    顺序不能反：仓库里两处都有时，用户改的是 ①，得让它赢。
+def _bind_root(root: str):
+    """把各业务模块里的路径常量指到**数据根** root（数据与代码分离）。幂等。
+
+    为什么必须在这里统一绑：config.SETTINGS / store.LIB_DIR / projects.DATA /
+    genlib.OUT_DIR / recipe.RECIPE_DIR 都是模块加载时按 ``__file__`` 算出来的。
+    插件里数据根是可以变的（用户选的位置、从旧位置迁走），不重绑的话，
+    "换了位置"只是换了个参数，读写还在老地方。
     """
-    from_repo = os.path.join(root, "src")
-    bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "py")
-
-    if os.path.isdir(from_repo) and from_repo not in sys.path:
-        sys.path.insert(0, from_repo)          # 仓库里的优先
-    if os.path.isdir(bundled) and bundled not in sys.path:
-        sys.path.append(bundled)               # 包内自带的兜底
-
+    global _BOUND_ROOT
     import config as cfg
     import projects as projlib
     import store
+
+    if _BOUND_ROOT == root:
+        return cfg, projlib, store
+
+    from pathlib import Path
+    r = Path(root)
+    cfg.ROOT = r
+    cfg.CONFIG_DIR = r / "config"
+    cfg.SETTINGS = cfg.CONFIG_DIR / "settings.json"
+    store.ROOT = r
+    store.LIB_DIR = r / "assets" / "library"
+    store.GEN_DIR = r / "assets" / "generated"
+    store.THUMB_DIR = r / "assets" / "thumbs"
+    projlib.ROOT = r
+    projlib.DATA = r / "data" / "projects"
+    # 这两个模块可能还没被 import；import 一下再绑，代价只有几毫秒
+    try:
+        import genlib
+        genlib.ROOT = r
+        genlib.OUT_DIR = r / "assets" / "generated"
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        import recipe
+        recipe.ROOT = r
+        recipe.RECIPE_DIR = r / "recipes"
+    except Exception:                                        # noqa: BLE001
+        pass
+
+    # 按"相对路径"当 key 的缓存必须清掉，否则换根后会读到上一个根的尺寸/价格
+    _SIZE_CACHE.clear()
+    try:
+        cfg._price_cache.clear()
+    except Exception:                                        # noqa: BLE001
+        pass
+    _BOUND_ROOT = root
     return cfg, projlib, store
+
+
+def _bootstrap(root: str):
+    """
+    挂 import 路径 + 把数据模块的路径常量绑到 root。
+
+    只 import 一次；每次调用都调用 _bind_root（幂等、只比较字符串）。
+    """
+    d = _code_dir()
+    if d and d not in sys.path:
+        sys.path.insert(0, d)
+    return _bind_root(root)
 
 
 # ----------------------------------------------------------------------
@@ -602,12 +665,14 @@ def op_edgeRemove(root: str, pid: str, edge_id: str = "", frm: str = "",
 
 def op_genAdd(root: str, pid: str, x=None, y=None, prompt: str = "",
               model: str = "", provider: str = "", size: str = "",
-              resolution: str = "", n: int = 1) -> dict:
+              resolution: str = "", n: int = 1, kind: str = "image",
+              duration: str = "") -> dict:
     """在画布上放一张生图卡片。"""
     cfg, projlib, store = _bootstrap(root)
     node = projlib.add_gen_card(pid, x=x, y=y, cfg={
         "prompt": prompt, "model": model, "provider": provider,
         "size": size, "resolution": resolution, "n": n,
+        "kind": kind or "image", "duration": duration,
     })
     if not node:
         return {"ok": False, "error": "加不进去"}
@@ -619,7 +684,8 @@ def op_genUpdate(root: str, pid: str, node_id: str, cfg: dict | None = None,
     """改生图卡片的配置。cfg 里可以只有一项（例如只改 prompt）。"""
     c, projlib, store = _bootstrap(root)
     patch = dict(cfg or {})
-    for k in ("prompt", "model", "provider", "size", "resolution", "n", "stage"):
+    for k in ("prompt", "model", "provider", "size", "resolution", "n", "stage",
+              "kind", "duration"):
         if kw.get(k) not in (None, ""):
             patch[k] = kw[k]
     node = projlib.update_node(pid, node_id, patch)
@@ -646,7 +712,67 @@ def op_nodeClone(root: str, pid: str, node_id: str) -> dict:
     }}
 
 
-def op_genPrep(root: str, pid: str, node_id: str, mock: bool = False) -> dict:
+def _gen_preview(cfg, card: dict, prompt: str, refs: list, mock: bool) -> dict:
+    """把"这次要发什么"整理成一份能看的清单（只读，不发请求）。
+
+    为什么要在后端算：参考图的**顺序**只存在后端（边是按插入顺序排的），
+    价格和默认模型也在配置里。前端拼不出来，拼出来也会和后端分叉。
+    """
+    c = card.get("cfg") or {}
+    kind = str(c.get("kind") or "image")
+    provider = str(c.get("provider") or "").strip() or str(cfg.load().get("active") or "")
+    model = str(c.get("model") or "").strip() or cfg.default_of_kind(provider, kind) or ""
+    try:
+        n = max(1, int(c.get("n") or 1))
+    except (TypeError, ValueError):
+        n = 1
+
+    price = cfg.price_of(provider, model)
+    estimate = None
+    if price:
+        estimate = {
+            "perCall": price["price"],
+            "total": round(price["price"] * n, 4),
+            "currency": price.get("currency") or "USD",
+            "unit": price.get("unit") or "次",
+            "from": bool(price.get("from")),
+            "n": n,
+        }
+
+    # 参考图：按连线顺序编号 —— 提示词里说的「图片1」就是这个位次
+    refs_out = [{
+        "order": i + 1,
+        "assetId": aid,
+        "name": str(aid).split("/")[-1],
+    } for i, aid in enumerate(refs)]
+
+    # 现在只有图片通道会把参考图发出去；视频/音频的参考图还没接。
+    refs_used = kind == "image"
+    note = ""
+    if refs_out and not refs_used:
+        note = f"{kind} 通道现在还不发参考图 —— 这 {len(refs_out)} 张只会留在画布上"
+    elif not refs_out:
+        note = "没有参考图：这是纯文生图"
+
+    return {
+        "kind": kind,
+        "provider": provider,
+        "model": model,
+        "size": str(c.get("size") or ""),
+        "resolution": str(c.get("resolution") or ""),
+        "duration": str(c.get("duration") or ""),
+        "n": n,
+        "prompt": prompt,
+        "promptLength": len(prompt),
+        "refs": refs_out,
+        "refsUsed": refs_used,
+        "estimate": estimate,
+        "mock": bool(mock),
+        "note": note,
+    }
+
+
+def op_genPrep(root: str, pid: str, node_id: str, mock: bool | None = None) -> dict:
     """
     准备一次生成：把生图卡片 + 连进它的图，摊成 generate_once 要的参数。
 
@@ -656,6 +782,9 @@ def op_genPrep(root: str, pid: str, node_id: str, mock: bool = False) -> dict:
     返回 refs = 上游节点的 assetId 列表，按连线先后排。
     """
     cfg, projlib, store = _bootstrap(root)
+    # mock 没被明确指定时，跟随设置页那个开关（预览里要如实说"这次花不花钱"）
+    if mock is None:
+        mock = cfg.mock_on()
     proj = projlib.load(pid)
     if not proj:
         return {"ok": False, "error": "项目不存在"}
@@ -688,10 +817,13 @@ def op_genPrep(root: str, pid: str, node_id: str, mock: bool = False) -> dict:
                 "error": "这张卡片上没有连参考图（也可以连，纯文生图）",
                 "noRefs": True,
                 "prompt": prompt,
+                "kind": c.get("kind") or "image",
                 "model": c.get("model") or "",
                 "size": c.get("size") or "",
                 "resolution": c.get("resolution") or "",
+                "duration": c.get("duration") or "",
                 "n": c.get("n") or 1,
+                "preview": _gen_preview(cfg, card, prompt, [], mock),
                 "refs": []}
 
     return {
@@ -701,11 +833,14 @@ def op_genPrep(root: str, pid: str, node_id: str, mock: bool = False) -> dict:
         "project": pid, "genNode": node_id,
         "stage": card.get("stage") or "draft",
         "prompt": prompt,
+        "kind": c.get("kind") or "image",
         "model": c.get("model") or "",
         "provider": c.get("provider") or "",
         "size": c.get("size") or "",
         "resolution": c.get("resolution") or "",
+        "duration": c.get("duration") or "",
         "n": c.get("n") or 1,
+        "preview": _gen_preview(cfg, card, prompt, refs, mock),
         "refs": refs,
         "mock": bool(mock),
     }
@@ -1022,9 +1157,20 @@ def op_config(root: str) -> dict:
     return {"ok": True, "config": v}
 
 
-def op_configSave(root: str, body: dict) -> dict:
+def op_configSave(root: str, body: dict | None = None, **kw) -> dict:
+    """改一家供应商的配置。
+
+    **两种参数形态都收**：扁平字段（前端就是这么发的：{"provider","model",…}）
+    或者包在 body 里。
+
+    原先只声明 body，而 dispatch 会把 body **摊平**再传 ——
+    于是这个 op 一按「保存」就报 unexpected keyword argument 'provider'，
+    设置页的保存从上线起就是坏的（2026-12-24 发现）。llmSave 同一个毛病。
+    """
     cfg, projlib, store = _bootstrap(root)
     data = cfg.load()
+    body = dict(body or {})
+    body.update({k: v for k, v in kw.items() if v is not None})
 
     pid = body.get("provider")
     if pid and pid in cfg.PROVIDERS:
@@ -1038,26 +1184,361 @@ def op_configSave(root: str, body: dict) -> dict:
             slot["key"] = ""
         if body.get("models"):
             slot["models"] = body["models"]
+        # 手填的默认模型也要进目录并标成已用，否则「只用勾选的」会把它挡在外面
+        if body.get("model"):
+            cfg.touch_catalog(pid, slot, on_model=str(body["model"]))
     if body.get("active") in cfg.PROVIDERS:
         data["active"] = body["active"]
     cfg.save(data)
     return {"ok": True, "config": cfg.public_view()}
 
 
+def op_modelsSave(root: str, pid: str, items: list | None = None,
+                  model: str = "", price_meta: dict | None = None) -> dict:
+    """存一张供应商的模型目录：哪些模型、归哪一类、勾了哪些、哪个是默认。
+
+    前端只在这一个动作上落盘（点「完成」时）。拉取本身不写配置 ——
+    拉到一半关掉窗口，不该把配置改成一半。
+    """
+    cfg, projlib, store = _bootstrap(root)
+    if pid not in cfg.PROVIDERS:
+        return {"ok": False, "error": f"未知供应商 {pid}",
+                "available": list(cfg.PROVIDERS)}
+    v = cfg.save_picked(pid, items or [], model, price_meta)
+    return {"ok": True, "config": v}
+
+
 def op_fetchModels(root: str, pid: str) -> dict:
+    """拉一家的模型清单。
+
+    **这个 op 本身一定成功**：拉不到是「结果里的事」，写在 error 字段里，
+    由前端决定怎么显示 —— 顺便还能把内置清单摆出来给人勾。
+
+    以前写成 ``{"ok": True, **r}``，r 里的 ``ok: False`` 会把外层覆盖掉，
+    于是「拉不到就退回内置清单」这条设计从来没生效过：客户端直接当成调用失败，
+    连清单都拿不到。现在分开说：``ok`` 永远是 True（这个动作跑完了），
+    ``fetchOk`` 才是「真从 API 拉到了没有」。
+    """
     cfg, projlib, store = _bootstrap(root)
-    return {"ok": True, **cfg.fetch_models(pid)}
+    r = cfg.fetch_models(pid)
+    return {**r, "ok": True, "fetchOk": bool(r.get("ok"))}
 
 
-def op_llmSave(root: str, body: dict) -> dict:
+def op_llmSave(root: str, body: dict | None = None, **kw) -> dict:
     cfg, projlib, store = _bootstrap(root)
-    return {"ok": True, "llm": cfg.save_llm(body)}
+    patch = dict(body or {})
+    patch.update({k: v for k, v in kw.items() if v is not None})
+    return {"ok": True, "llm": cfg.save_llm(patch)}
 
 
 def op_setMock(root: str, on: bool) -> dict:
     cfg, projlib, store = _bootstrap(root)
     cfg.set_mock(bool(on))
     return {"ok": True, "mock": cfg.mock_on()}
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 环境体检
+#
+# 新用户第一分钟最常撞的几堵墙：python 不在 PATH、Pillow 没装、
+# 目录不能写、key 没填。它们以前散落在设置页和报错里 ——
+# 这里做成一次「体检」，每条都给「现在是什么」+「该做什么」。
+#
+# 只读：不装东西、不改配置、不联网。severity 只有三档：
+#   ok / warn（不影响用，但要知道）/ fail（这条路现在走不通）
+# ══════════════════════════════════════════════════════════════════════
+def op_envCheck(root: str) -> dict:
+    cfg, projlib, store = _bootstrap(root)
+    checks: list[dict] = []
+
+    def add(key: str, label: str, state: str, detail: str, hint: str = "") -> None:
+        """state 只有三档：ok / warn（不影响用，但要知道）/ fail（这条路走不通）。"""
+        checks.append({"key": key, "label": label, "state": state,
+                       "detail": detail, "hint": hint})
+
+    # 1. Python 版本（代码用了 X | None 与 list[str]，要 3.10+）
+    v = sys.version_info
+    ver = f"{v.major}.{v.minor}.{v.micro}"
+    py_ok = (v.major, v.minor) >= (3, 10)
+    add("python", "Python", "ok" if py_ok else "fail", ver,
+        "" if py_ok else "要 Python 3.10 以上；或在插件设置里把 pythonPath 指到新版 python")
+
+    # 2. Pillow（生图/拆图/占位图都靠它）
+    try:
+        import PIL  # noqa: F401
+        pil_ver = str(getattr(PIL, "__version__", "") or "已安装")
+        add("pillow", "Pillow", "ok", pil_ver)
+    except Exception as e:                                   # noqa: BLE001
+        add("pillow", "Pillow", "fail", "没装（%s）" % type(e).__name__,
+            "pip install -r requirements.txt（或 pip install Pillow）")
+
+    # 3. 项目目录可写（设置、项目、素材都写这里）
+    import tempfile as _tf
+    writable, why = True, ""
+    for sub in ("config", "data", "assets"):
+        d = os.path.join(root, sub)
+        try:
+            os.makedirs(d, exist_ok=True)
+            with _tf.NamedTemporaryFile(dir=d, prefix=".yh-check-", delete=True) as f:
+                f.write(b"ok")
+            why = root
+        except Exception as e:                               # noqa: BLE001
+            writable, why = False, f"{d}：{type(e).__name__}: {e}"
+            break
+    add("writable", "项目目录可写", "ok" if writable else "fail",
+        root if writable else why,
+        "" if writable else "在插件配置里换一个 projectRoot（放 data/、assets/、config/），"
+                            "或检查这个目录的权限")
+
+    # 4. ffmpeg（可选）：只影响 MOCK 视频占位 / 本地抽帧，API 出视频不依赖它
+    ff = shutil.which("ffmpeg")
+    add("ffmpeg", "ffmpeg", "ok" if ff else "warn",
+        ff if ff else "没找到 —— 只影响 MOCK 视频占位和本地抽帧，不影响 API 真出视频",
+        "" if ff else "不需要装；想要能播的 MOCK 视频占位再装，装完放 PATH 里")
+
+    # 5. 供应商 key（至少一家有 key 才能真跑；MOCK 不需要）
+    data = cfg.load()
+    keys = [pid for pid in cfg.PROVIDERS if cfg.resolve_key(pid)]
+    active = data.get("active") or ""
+    active_ok = bool(cfg.resolve_key(active)) if active in cfg.PROVIDERS else False
+    label_active = (cfg.PROVIDERS.get(active) or {}).get("label") or active
+    if keys:
+        add("keys", "API key", "ok" if active_ok else "warn",
+            f"已配 {len(keys)} 家（当前启用：{label_active}"
+            + ("，有 key）" if active_ok else "，但这家没 key）"),
+            "" if active_ok else f"给「{label_active}」填 key，或切到已配 key 的那家")
+    else:
+        add("keys", "API key", "warn",
+            "一家都没配（MOCK 不需要 key；真出图必须配）",
+            "设置 → 生图供应商 → 选一家 → 填 key → 保存")
+
+    # 6. 当前启用那家有没有勾选的图像模型（没有的话卡片上选不到模型）
+    try:
+        cat = cfg.catalog_of(active, data["providers"].get(active, {}))
+        on_img = [it["id"] for it in cat["items"]
+                  if it["on"] and it["kind"] in ("image", "unknown")]
+        add("models", "可用图像模型", "ok" if on_img else "warn",
+            f"{len(on_img)} 个已勾选" if on_img else "还没勾选图像模型",
+            "" if on_img else "设置 → 生图供应商 → 拉取模型 → 勾选要用的图像模型 → 完成")
+    except Exception as e:                                   # noqa: BLE001
+        add("models", "可用图像模型", "warn", f"读不到目录：{e}",
+            "去设置 → 生图供应商 → 拉取模型 重新拉一次")
+
+    bad = sum(1 for c in checks if c["state"] == "fail")
+    warn = sum(1 for c in checks if c["state"] == "warn")
+    return {"ok": True, "checks": checks, "fail": bad, "warn": warn,
+            "root": root, "mock": cfg.mock_on()}
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 存储用量 / 备份（导出 zip、导入到新文件夹）
+#
+# 备份只带「画布内容」：data/（项目 JSON）、assets/（素材与缩略图）、recipes/。
+# **不带 config/settings.json** —— 里面是 API key 明文。拷来拷去的 zip 最容易
+# 被随手转发；key 应该在新电脑上重填。清单 backup.json 写明带了什么、没带什么。
+#
+# 一切校验通过之后才开始解压（fail closed）；解压前校验每个路径都在目标里、
+# 顶层只能是 data / assets / recipes，避免 zip 里带 ../ 写到别处。
+# ══════════════════════════════════════════════════════════════════════
+BACKUP_FORMAT = "youhui-backup"
+BACKUP_VERSION = 1
+BACKUP_TOP = ("data", "assets", "recipes")
+
+
+def _expand_path(p: str) -> str:
+    return os.path.abspath(os.path.expanduser(str(p or "").strip()))
+
+
+def op_storageStats(root: str) -> dict:
+    """存储用量：项目数 / 文件数 / 总字节 / 风格码数。只读、不联网。"""
+    _bootstrap(root)
+    from pathlib import Path
+    r = Path(root)
+    pdir = r / "data" / "projects"
+    projects = len([p for p in pdir.glob("*.json") if p.is_file()]) \
+        if pdir.is_dir() else 0
+    files, total = 0, 0
+    for sub in ("data", "assets", "recipes", "config"):
+        d = r / sub
+        if not d.is_dir():
+            continue
+        for dirpath, _dirs, fnames in os.walk(d):
+            for fn in fnames:
+                try:
+                    files += 1
+                    total += os.path.getsize(os.path.join(dirpath, fn))
+                except OSError:
+                    pass
+    recipes = len(list((r / "recipes").glob("*.yaml")))
+    return {"ok": True, "projects": projects, "files": files,
+            "bytes": total, "recipes": recipes}
+
+
+def op_backupExport(root: str, dest: str = "") -> dict:
+    """把画布内容打包成一个 zip。默认放 <root>/exports/youhui-backup-<时间>.zip。"""
+    _bootstrap(root)
+    import zipfile
+    from pathlib import Path
+    r = os.path.abspath(root)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    if str(dest or "").strip():
+        out = _expand_path(dest)
+        if os.path.isdir(out):
+            out = os.path.join(out, f"youhui-backup-{stamp}.zip")
+        if not out.lower().endswith(".zip"):
+            out += ".zip"
+        # 导出文件别塞进会被打包的目录里（否则会把自己打进 zip）
+        for sub in BACKUP_TOP:
+            base = os.path.abspath(os.path.join(r, sub))
+            if out == base or out.startswith(base + os.sep):
+                return {"ok": False,
+                        "error": "导出位置不能放在 data / assets / recipes 里面",
+                        "hint": "换一个目录，比如默认的 exports/ 或桌面"}
+    else:
+        out = os.path.join(r, "exports", f"youhui-backup-{stamp}.zip")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    if not dest:
+        n = 1
+        base_out = out[:-4]
+        while os.path.exists(out):
+            n += 1
+            out = f"{base_out}-{n}.zip"
+
+    pdir = Path(r) / "data" / "projects"
+    projects = len([p for p in pdir.glob("*.json") if p.is_file()]) \
+        if pdir.is_dir() else 0
+    manifest = {
+        "format": BACKUP_FORMAT, "version": BACKUP_VERSION,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "includes": list(BACKUP_TOP),
+        "excludes": ["config (API key 不跟着备份走；新电脑上重填)"],
+    }
+    files = 0
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+        z.writestr("backup.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        for sub in BACKUP_TOP:
+            base = os.path.join(r, sub)
+            if not os.path.isdir(base):
+                continue
+            for dirpath, dirs, fnames in os.walk(base):
+                dirs[:] = [d for d in dirs if d not in ("__pycache__", ".pytest_cache")]
+                for fn in fnames:
+                    if fn.endswith((".pyc", ".pyo")):
+                        continue
+                    fp = os.path.join(dirpath, fn)
+                    rel = os.path.relpath(fp, r).replace(os.sep, "/")
+                    try:
+                        z.write(fp, rel)
+                        files += 1
+                    except OSError:
+                        pass
+    return {"ok": True, "file": out, "size": os.path.getsize(out),
+            "files": files, "projects": projects, "manifest": manifest}
+
+
+def op_backupImport(root: str, zip_path: str = "", target: str = "") -> dict:
+    """把备份 zip 解到一个**空文件夹**（不能是当前存储根）。
+
+    只负责校验 + 解压；「把存储位置指过去」由 Node 半边写指针做。
+    """
+    _bootstrap(root)
+    import zipfile
+    zpath = _expand_path(zip_path)
+    if not zpath or not os.path.isfile(zpath):
+        return {"ok": False,
+                "error": f"找不到备份文件：{zip_path or '（空）'}",
+                "hint": "把导出时那个 .zip 拷过来，填它的完整路径（例如 D:\\youhui-backup-xxxx.zip）"}
+    tgt = _expand_path(target)
+    if not str(target or "").strip():
+        return {"ok": False, "error": "要选一个空文件夹作为导入位置",
+                "hint": "填一个绝对路径，比如 D:\\YouhuiData"}
+    r_abs = os.path.abspath(root)
+    if tgt == r_abs:
+        return {"ok": False, "error": "导入位置不能是当前的存储位置",
+                "hint": "选一个新的空文件夹，导完会切过去"}
+    try:
+        if os.path.commonpath([tgt, r_abs]) == r_abs:
+            return {"ok": False, "error": "导入位置不能放在当前存储目录里面",
+                    "hint": "选一个目录外的空文件夹"}
+    except ValueError:
+        pass
+    # 目标必须没有游绘数据（其它无关文件不管，但目录里已有这几个就拒绝）
+    for sub in BACKUP_TOP + ("config",):
+        p = os.path.join(tgt, sub)
+        if os.path.exists(p):
+            try:
+                nonempty = (not os.path.isdir(p)) or bool(os.listdir(p))
+            except OSError:
+                nonempty = True
+            if nonempty:
+                return {"ok": False,
+                        "error": f"目标文件夹里已经有 {sub}/，不是空文件夹",
+                        "hint": "换一个空文件夹再导入（不会动你现在的位置）"}
+    try:
+        z = zipfile.ZipFile(zpath)
+    except Exception as e:                                    # noqa: BLE001
+        return {"ok": False, "error": f"打不开 zip：{type(e).__name__}: {e}"}
+    with z:
+        names = [i.filename.replace("\\", "/") for i in z.infolist()]
+        if "backup.json" not in names:
+            return {"ok": False,
+                    "error": "这不是游绘的备份文件（里面没有 backup.json）",
+                    "hint": "请选从 设置 → 存储 → 导出备份 得到的 zip"}
+        try:
+            manifest = json.loads(z.read("backup.json").decode("utf-8"))
+        except Exception as e:                                # noqa: BLE001
+            return {"ok": False, "error": f"备份清单读不出来：{e}"}
+        if manifest.get("format") != BACKUP_FORMAT:
+            return {"ok": False, "error": "备份格式不认识（backup.json format 不对）"}
+        try:
+            ver = int(manifest.get("version") or 0)
+        except Exception:                                     # noqa: BLE001
+            ver = 0
+        if ver > BACKUP_VERSION:
+            return {"ok": False,
+                    "error": f"这个备份是更新版本的游绘导出的（v{ver}）",
+                    "hint": "先把游绘升级到最新版再导入"}
+
+        total, n = 0, 0
+        for info in z.infolist():
+            name = info.filename.replace("\\", "/")
+            if not name or name.endswith("/"):
+                continue
+            parts = name.split("/")
+            if name.startswith("/") or ".." in parts or ":" in parts[0] or "\\" in name:
+                return {"ok": False, "error": f"备份里有不安全的路径：{name}"}
+            if name == "backup.json":
+                continue
+            if parts[0] not in BACKUP_TOP or len(parts) < 2:
+                return {"ok": False, "error": f"备份里有不认识的文件：{name}"}
+            dest = os.path.abspath(os.path.join(tgt, *parts))
+            if not (dest == tgt or dest.startswith(tgt + os.sep)):
+                return {"ok": False, "error": f"备份里有不安全的路径：{name}"}
+            n += 1
+            total += int(info.file_size or 0)
+            if n > 200000:
+                return {"ok": False, "error": "备份里的文件太多（超过 20 万个）"}
+            if total > 20 * 1024 ** 3:
+                return {"ok": False, "error": "备份解压后超过 20GB，拒绝导入"}
+
+        os.makedirs(tgt, exist_ok=True)
+        try:
+            for info in z.infolist():
+                name = info.filename.replace("\\", "/")
+                if not name or name.endswith("/") or name == "backup.json":
+                    continue
+                z.extract(info, tgt)
+        except Exception as e:                                # noqa: BLE001
+            return {"ok": False,
+                    "error": f"解压失败（{type(e).__name__}: {e}）",
+                    "hint": f"目标文件夹 {tgt} 里可能有半份文件，删掉它再重试"}
+
+    from pathlib import Path
+    pd = Path(tgt) / "data" / "projects"
+    projects = len([p for p in pd.glob("*.json") if p.is_file()]) \
+        if pd.is_dir() else 0
+    return {"ok": True, "target": tgt, "files": n, "projects": projects,
+            "manifest": manifest}
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1304,7 +1785,12 @@ OPS = {
     "videoPoster": op_videoPoster,
     "config": op_config,
     "configSave": op_configSave,
+    "envCheck": op_envCheck,
+    "storageStats": op_storageStats,
+    "backupExport": op_backupExport,
+    "backupImport": op_backupImport,
     "fetchModels": op_fetchModels,
+    "modelsSave": op_modelsSave,
     "llmSave": op_llmSave,
     "setMock": op_setMock,
     "nodeTypes": op_nodeTypes,

@@ -518,7 +518,8 @@ def update_node(pid: str, node_id: str, patch: dict) -> dict | None:
         elif "raw" in patch and patch["raw"]:
             cfg["raw"] = str(patch["raw"])[:4000]
         # 生图卡片自己的字段（不经过风格码）
-        for k in ("prompt", "model", "provider", "size", "resolution"):
+        for k in ("prompt", "model", "provider", "size", "resolution",
+                  "kind", "duration"):
             if k in patch and patch[k] is not None:
                 cfg[k] = str(patch[k])[:8000 if k == "prompt" else 120]
         if "n" in patch and patch["n"] is not None:

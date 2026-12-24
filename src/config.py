@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -222,6 +223,7 @@ def public_view() -> dict:
     for pid, p in PROVIDERS.items():
         cfg = data["providers"].get(pid, {})
         key = cfg.get("key") or os.environ.get(p["key_env"], "")
+        cat = catalog_of(pid, cfg)
         out["providers"][pid] = {
             "base": cfg.get("base", p["base"]),
             "model": cfg.get("model", ""),
@@ -230,6 +232,12 @@ def public_view() -> dict:
             "key_set": bool(key),
             "key_hint": mask(key),
             "key_from_env": bool(os.environ.get(p["key_env"])),
+            # 目录：拉到的清单 + 勾选 + 分类。前端只按它画选择器，
+            # 不再自己去猜哪个是图哪个是视频。
+            "catalog": cat,
+            "picked": [it["id"] for it in cat["items"] if it["on"]],
+            "kinds": {k: sum(1 for it in cat["items"] if it["on"] and it["kind"] == k)
+                      for k in MODEL_KINDS},
         }
         out["registry"][pid] = {
             "label": p["label"], "kind": p["kind"],
@@ -326,7 +334,9 @@ _VIDEO_HINT = (
 )
 _LLM_HINT = (
     "claude", "gpt-4", "gpt-5", "gpt-6", "deepseek", "qwen3", "qwen4",
-    "gemini-2.5-pro", "gemini-3-pro$", "kimi", "glm", "grok-4", "o3", "o4",
+    # 写 "gemini" 就够了：带 image 的（gemini-*-image）在上面已经被判成图像，
+    # 到不了这里。原来是 "gemini-3-pro$" —— 那个 $ 是字面量，永远匹配不上。
+    "gemini", "kimi", "glm", "grok-4", "o3", "o4",
     "r1", "chat", "instruct", "thinking",
 )
 
@@ -363,6 +373,324 @@ def sort_models(models: list[str]) -> list[dict]:
         out.append({"id": m, "kind": classify_model(m)})
     out.sort(key=lambda x: (order.get(x["kind"], 9), x["id"].lower()))
     return out
+
+
+# ----------------------------------------------------------------------
+# 模型目录：每个供应商「能用哪些模型」= 拉到的清单 + 用户勾选 + 人工分类
+#
+# 为什么落在配置里，而不是每次开设置页现算：
+#   1. 拉取要联网、要等、可能还算额度 —— 设置页不该每开一次就拉一次
+#   2. 分类规则一定会猜错（nano-banana 是图还是文？），猜错了必须能人工改
+#   3. 「只用勾选的」需要一个能持久放勾选的地方
+# 代价：API 那边上了新模型，得重新拉一次才看得见（拉取时并进目录，不覆盖勾选）。
+# 详见 ADR-0010。
+# ----------------------------------------------------------------------
+MODEL_KINDS = ("image", "video", "audio", "llm", "unknown")
+
+KIND_LABEL = {"image": "图像", "video": "视频", "audio": "音频",
+              "llm": "文本", "unknown": "未分类"}
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# ----------------------------------------------------------------------
+# 价格
+#
+# new-api / one-api 系的站点把价目公开在 `GET /api/ratio_config`：
+# `data.model_price[模型名]` 是**按次**的美元价（`quota_per_unit=500000` 即
+# 50 万配额 = $1）。`GET /api/status` 里有 `quota_display_type` 和
+# `usd_exchange_rate`，用来知道这站按什么币种显示。
+#
+# 有的模型只在「带规格后缀」的键上有价（`flux-2-flex@2MP`），基础名查不到 ——
+# 那就取变体里最低的那个，标成「起」。查不到就是没价：显示「—」，不猜不编。
+#
+# 别的站（OpenAI 官方 / 火山 / 百炼）没有这个接口 → ok:False，UI 显示「—」。
+# ----------------------------------------------------------------------
+_PRICE_TTL = 6 * 3600        # 价目缓存 6 小时（价格不会一天变几次）
+_price_cache: dict = {}      # pid -> {"at_ts": float, "value": dict}
+
+
+def _price_host(pid: str) -> str:
+    base = (resolve_base(pid) or "").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3].rstrip("/")
+    return base
+
+
+def _price_of(model: str, mp: dict) -> dict | None:
+    """精确价优先；没有就取 @规格 变体里最低的，标成「起」。"""
+    m = str(model or "").strip()
+    if not m:
+        return None
+    v = mp.get(m)
+    if isinstance(v, (int, float)) and v > 0:
+        return {"price": float(v), "from": False}
+    cands = [float(x) for k, x in mp.items()
+             if str(k).startswith(m + "@") and isinstance(x, (int, float)) and x > 0]
+    if cands:
+        return {"price": min(cands), "from": True}
+    return None
+
+
+def fetch_prices(pid: str, force: bool = False) -> dict:
+    """拉这家的价目表。返回 {ok, prices, meta, error, cached}。
+
+    拿不到不算错误 —— 价格是附加信息，缺了照样能生图。
+    """
+    now = time.time()
+    hit = _price_cache.get(pid)
+    if hit and not force and (now - hit["at_ts"]) < _PRICE_TTL:
+        return {**hit["value"], "cached": True}
+
+    key = resolve_key(pid)
+    host = _price_host(pid)
+    if not key:
+        return {"ok": False, "prices": {}, "meta": {}, "cached": False,
+                "error": "还没填 key，拉不到价目"}
+    if not host:
+        return {"ok": False, "prices": {}, "meta": {}, "cached": False,
+                "error": "还没填地址，拉不到价目"}
+
+    try:
+        ratio = _get_json(host + "/api/ratio_config", key)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")[:160]
+        return {"ok": False, "prices": {}, "meta": {}, "cached": False,
+                "error": f"这家没有公开价目（HTTP {e.code}）{body}"}
+    except Exception as e:                                   # noqa: BLE001
+        return {"ok": False, "prices": {}, "meta": {}, "cached": False,
+                "error": f"{type(e).__name__}: {e}"}
+
+    data = (ratio or {}).get("data") or {}
+    mp = data.get("model_price") or {}
+    if not isinstance(mp, dict) or not mp:
+        return {"ok": False, "prices": {}, "meta": {}, "cached": False,
+                "error": "价目接口有响应但里面没有 model_price"}
+
+    meta = {"unit": "次", "currency": "USD", "at": _now()}
+    try:
+        sd = (_get_json(host + "/api/status", key) or {}).get("data") or {}
+        if str(sd.get("quota_display_type") or "").upper() == "CNY":
+            meta["currency"] = "CNY"
+        rate = float(sd.get("usd_exchange_rate") or 0)
+        if rate > 0:
+            meta["rate"] = rate
+    except Exception:                                        # noqa: BLE001
+        pass                                                  # 只有币种猜不到，不影响价格
+
+    value = {"ok": True, "prices": {str(k): float(v) for k, v in mp.items()
+                                    if isinstance(v, (int, float))},
+             "meta": meta, "error": "", "cached": False}
+    _price_cache[pid] = {"at_ts": now, "value": value}
+    return value
+
+
+def annotate_prices(pid: str, items: list[dict]) -> tuple[list[dict], dict]:
+    """给目录里的模型补上价格。返回 (items, priceMeta)。
+
+    没价的不动 —— 旧价也不会被清掉（一次接口抖动不该把显示弄没）。
+    """
+    r = fetch_prices(pid)
+    if not r.get("ok"):
+        return items, {}
+    mp = r["prices"]
+    for it in items:
+        p = _price_of(it["id"], mp)
+        if p:
+            it["price"] = p["price"]
+            it["priceFrom"] = p["from"]
+    return items, r["meta"]
+
+
+def _norm_kind(kind) -> str:
+    k = str(kind or "").strip().lower()
+    return k if k in MODEL_KINDS else "unknown"
+
+
+def _norm_items(items) -> list[dict]:
+    """去重、补字段、丢掉没有 id 的项。顺序保留 —— 那就是用户看到的顺序。"""
+    out, seen = [], set()
+    for it in items or []:
+        if isinstance(it, str):
+            it = {"id": it}
+        if not isinstance(it, dict):
+            continue
+        mid = str(it.get("id") or it.get("name") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        rec = {"id": mid, "kind": _norm_kind(it.get("kind")),
+               "on": bool(it.get("on"))}
+        # 价格是随目录一起带回的附属信息：留着，别在每次保存时丢掉
+        try:
+            if it.get("price") is not None:
+                rec["price"] = float(it["price"])
+                rec["priceFrom"] = bool(it.get("priceFrom"))
+        except (TypeError, ValueError):
+            pass
+        out.append(rec)
+    return out
+
+
+def catalog_of(pid: str, slot: dict | None = None) -> dict:
+    """一个供应商的模型目录：{at, source, items:[{id, kind, on}]}。
+
+    老配置里没有 catalog 时**当场推一份、不写盘**（ADR-0009 的老做法）：
+    把已知清单铺开、分类现猜，只把当前默认模型标成已勾 ——
+    刚装或刚升级的人看到的仍是「默认那个在用」，跟改之前一样。
+    """
+    p = PROVIDERS.get(pid) or {}
+    s = slot if isinstance(slot, dict) else {}
+
+    cat = s.get("catalog")
+    if isinstance(cat, dict) and isinstance(cat.get("items"), list):
+        items = _norm_items(cat["items"])
+        if items:
+            pm = cat.get("priceMeta")
+            return {"at": str(cat.get("at") or ""),
+                    "source": str(cat.get("source") or "saved"),
+                    "items": items,
+                    "priceMeta": pm if isinstance(pm, dict) else {}}
+
+    cur = str(s.get("model") or "").strip()
+    ids = [str(x) for x in (s.get("models") or p.get("known") or []) if str(x).strip()]
+    if cur and cur not in ids:
+        ids.insert(0, cur)
+    items = [{"id": i, "kind": classify_model(i), "on": bool(cur) and i == cur}
+             for i in ids]
+    return {"at": "", "source": "guessed", "items": items, "priceMeta": {}}
+
+
+def merge_catalog(prev_items, ids: list[str], source: str) -> dict:
+    """把刚拉到的 ids 并进旧目录：老项的勾选与分类一个字不动，新项默认不勾。
+
+    拉取没覆盖到的老项**不删** —— 网络只回了一半时删掉，等于把用户的勾选弄丢。
+    """
+    old = {it["id"]: it for it in _norm_items(prev_items)}
+    items = []
+    for i in ids:
+        items.append(old.pop(i, None)
+                     or {"id": i, "kind": classify_model(i), "on": False})
+    items.extend(old.values())
+    return {"at": _now(), "source": source, "items": items}
+
+
+def touch_catalog(pid: str, slot: dict, on_model: str = "") -> dict:
+    """把 slot 里的目录整理好并**就地写进 slot**（不落盘，由调用方 save）。
+
+    两件事：老配置（只有 model / models）补一份目录；
+    手填的模型名标成已用 —— 否则「只用勾选的」会把手填的那个挡在外面。
+    """
+    cat = catalog_of(pid, slot)
+    items = cat["items"]
+    m = str(on_model or "").strip()
+    if m:
+        hit = next((it for it in items if it["id"] == m), None)
+        if hit:
+            hit["on"] = True
+            hit["kind"] = classify_model(m) if hit["kind"] == "unknown" else hit["kind"]
+        else:
+            items.append({"id": m, "kind": classify_model(m), "on": True})
+    slot["catalog"] = {"at": cat.get("at") or _now(),
+                       "source": cat.get("source") or "saved",
+                       "items": items}
+    return slot["catalog"]
+
+
+def _default_of(items: list[dict], model: str) -> str:
+    """默认模型必须是勾选里的一个：给的不对就退回「勾选的第一个图像模型」。"""
+    on = [it["id"] for it in items if it["on"]]
+    m = str(model or "").strip()
+    if m and m in on:
+        return m
+    for it in items:
+        if it["on"] and it["kind"] == "image":
+            return it["id"]
+    return on[0] if on else ""
+
+
+def save_picked(pid: str, items, model: str = "", price_meta: dict | None = None) -> dict:
+    """存目录（勾选 + 分类）与默认模型，返回 public_view()。
+
+    只存一件事实：用户点过「完成」的那份目录。拉取本身不落盘 ——
+    拉到一半关掉窗口，不该把配置改成一半。
+    """
+    if pid not in PROVIDERS:
+        raise KeyError(pid)
+    data = load()
+    slot = data["providers"].setdefault(pid, {})
+    norm = _norm_items(items)
+    old_cat = slot.get("catalog") if isinstance(slot.get("catalog"), dict) else {}
+    meta = price_meta if isinstance(price_meta, dict) and price_meta \
+        else (old_cat.get("priceMeta") if isinstance(old_cat.get("priceMeta"), dict) else {})
+    slot["catalog"] = {"at": _now(), "source": "saved", "items": norm}
+    if meta:
+        slot["catalog"]["priceMeta"] = meta
+    slot["model"] = _default_of(norm, str(model or "").strip())
+    # 老字段跟着存一份 id 清单：还按 models 读的旧前端不至于读到空
+    slot["models"] = [it["id"] for it in norm]
+    save(data)
+    return public_view()
+
+
+def model_kind(pid: str, model: str) -> str:
+    """这个模型在用户目录里被标成哪一类。目录里没有就现猜一次。"""
+    m = str(model or "").strip()
+    if not m:
+        return "unknown"
+    try:
+        cat = catalog_of(pid, load()["providers"].get(pid, {}))
+    except Exception:                                     # noqa: BLE001
+        return classify_model(m)
+    for it in cat["items"]:
+        if it["id"] == m:
+            return it["kind"]
+    return classify_model(m)
+
+
+def default_of_kind(pid: str, kind: str = "image") -> str:
+    """这一类里**第一个被勾选**的模型。
+
+    卡片上选「跟随设置」时用它：视频卡不该跟到供应商的默认图像模型上去，
+    否则一按生成就被类型守卫拦下来 —— 看着像 bug，其实是没得跟。
+    """
+    k = _norm_kind(kind)
+    try:
+        cat = catalog_of(pid, load()["providers"].get(pid, {}))
+    except Exception:                                     # noqa: BLE001
+        return ""
+    for it in cat["items"]:
+        if it["on"] and it["kind"] == k:
+            return it["id"]
+    return ""
+
+
+def price_of(pid: str, model: str) -> dict:
+    """这只模型的按次单价：{price, from, currency, unit} ；没价就是 {}。
+
+    价格是随目录一起存的（拉取时从站点价目并进来），这里只读，不联网。
+    """
+    m = str(model or "").strip()
+    if not m:
+        return {}
+    try:
+        slot = load()["providers"].get(pid, {})
+        cat = catalog_of(pid, slot)
+    except Exception:                                     # noqa: BLE001
+        return {}
+    for it in cat["items"]:
+        if it["id"] != m:
+            continue
+        if "price" not in it:
+            return {}
+        meta = cat.get("priceMeta") or {}
+        return {"price": it["price"], "from": bool(it.get("priceFrom")),
+                "currency": str(meta.get("currency") or "USD"),
+                "unit": str(meta.get("unit") or "次")}
+    return {}
+
 #
 # 为什么要有这个：配方里声明的是「比例」（ar: 1:1），
 # 但每家 API 要的是「像素」（1024x1024 / 1024*1024）。
@@ -440,6 +768,27 @@ def _get_json(url: str, key: str, extra_headers: dict | None = None,
         return json.loads(r.read().decode("utf-8"))
 
 
+def _models_result(pid: str, ids: list[str], source: str, ok: bool,
+                   error: str = "", **extra) -> dict:
+    """拉取模型的统一返回形状：清单 + 分类 + 目录（并进已有的勾选）。"""
+    prev = catalog_of(pid, load()["providers"].get(pid, {}))["items"]
+    cat = merge_catalog(prev, [str(i) for i in ids], source)
+    # 顺手把价目带上：同一趟里拿到，用户勾的时候就能看见贵不贵。
+    # 拿不到不影响拉取结果（prices 为空 = UI 显示「—」）。
+    cat["items"], pm = annotate_prices(pid, cat["items"])
+    if pm:
+        cat["priceMeta"] = pm
+    out = {"ok": ok, "models": [it["id"] for it in cat["items"]],
+           "source": source, "error": error,
+           "classified": [{"id": it["id"], "kind": it["kind"]} for it in cat["items"]],
+           "catalog": cat}
+    price_err = "" if cat.get("priceMeta") else fetch_prices(pid).get("error", "")
+    if price_err:
+        out["priceError"] = price_err
+    out.update(extra)
+    return out
+
+
 def fetch_models(pid: str) -> dict:
     """返回 {ok, models, source, error}。拉不到不报错，退回已知列表。"""
     if pid not in PROVIDERS:
@@ -448,13 +797,12 @@ def fetch_models(pid: str) -> dict:
     p = PROVIDERS[pid]
     key = resolve_key(pid)
     if not key:
-        return {"ok": False, "models": list(p["known"]), "source": "known",
-                "error": f"还没填 key（{p['key_env']}）"}
+        return _models_result(pid, list(p["known"]), "known", False,
+                              f"还没填 key（{p['key_env']}）")
 
     base = resolve_base(pid)
     if not base:
-        return {"ok": False, "models": list(p["known"]), "source": "known",
-                "error": "还没填 base URL"}
+        return _models_result(pid, list(p["known"]), "known", False, "还没填 base URL")
 
     # DashScope 的模型列表接口在 compat 模式下
     if p["kind"] == "dashscope":
@@ -466,12 +814,12 @@ def fetch_models(pid: str) -> dict:
         data = _get_json(url, key)
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")[:300]
-        return {"ok": False, "models": list(p["known"]), "source": "known",
-                "error": f"HTTP {e.code}：{body}",
-                "hint": "有些平台不开放模型列表接口。可在下拉里手动填模型名。"}
+        return _models_result(pid, list(p["known"]), "known", False,
+                              f"HTTP {e.code}：{body}",
+                              hint="有些平台不开放模型列表接口。可在「默认模型」里手动填模型名。")
     except Exception as e:                                    # noqa: BLE001
-        return {"ok": False, "models": list(p["known"]), "source": "known",
-                "error": f"{type(e).__name__}: {e}"}
+        return _models_result(pid, list(p["known"]), "known", False,
+                              f"{type(e).__name__}: {e}")
 
     items = data.get("data") or data.get("models") or []
     ids = []
@@ -483,11 +831,10 @@ def fetch_models(pid: str) -> dict:
             if mid:
                 ids.append(str(mid))
     if not ids:
-        return {"ok": False, "models": list(p["known"]), "source": "known",
-                "error": "接口有响应但没解析出模型名", "raw": str(data)[:300]}
+        return _models_result(pid, list(p["known"]), "known", False,
+                              "接口有响应但没解析出模型名", raw=str(data)[:300])
 
-    return {"ok": True, "models": sorted(set(ids)), "source": "live", "error": "",
-            "classified": sort_models(sorted(set(ids)))}
+    return _models_result(pid, sorted(set(ids)), "live", True)
 
 
 def test_connection(pid: str) -> dict:

@@ -1,0 +1,3390 @@
+/* 40 · 无限画布本体：画布样式表（yc-style）+ Canvas 组件。
+      这是最大的一块；再拆要连「拖动不经过 React」那条路径一起想。 */
+    const makeCanvas = function (React, rpc, call) {
+    const h = React.createElement
+    const { useState, useEffect, useRef, useCallback } = React
+
+    const STAGES = [
+      { id: 'draft', name: '草图区', color: '#f5a524' },
+      { id: 'refine', name: '待优化', color: '#4d9fff' },
+      { id: 'done', name: '完成区', color: '#3ddc97' },
+    ]
+    const STAGE_BY = Object.fromEntries(STAGES.map(s => [s.id, s]))
+
+    const CSS = `
+.yc-root{position:fixed;inset:0;z-index:90;background:#0a0b0d;overflow:hidden;
+  font:13px/1.6 -apple-system,"Segoe UI","PingFang SC",sans-serif;
+  color:var(--dsw-alias-label-primary,#e8e9ec)}
+.yc-root.drag{cursor:grabbing}
+/* 内嵌模式：不占全屏，填满父容器 */
+.yc-root.emb{position:absolute;inset:0;z-index:auto;background:transparent;border-radius:8px}
+.yc-root.emb .yc-foot{bottom:10px;padding:6px 9px;gap:5px;
+  background:rgba(20,22,26,.92);border-radius:9px}
+.yc-root.emb .yc-tip{display:none}
+.yc-root.emb .yc-btn{padding:3px 8px !important;font-size:11px !important}
+.yc-root.emb .yc-chip{font-size:10px;padding:2px 7px}
+.yc-root.emb .yc-zoom{font-size:10.5px;min-width:36px}
+.yc-canvas{position:absolute;inset:0;cursor:grab;
+  background-image:radial-gradient(circle at 1px 1px,rgba(255,255,255,.06) 1px,transparent 0);
+  background-size:24px 24px}
+.yc-stage{position:absolute;left:0;top:0;transform-origin:0 0}
+/* overflow 必须 visible：分组点/判定点/名字都放在卡片外，
+   设成 hidden 会把它们裁掉。图片自己裁（.yc-node img 有 border-radius 继承）。 */
+.yc-node{position:absolute;border-radius:8px;overflow:visible;cursor:move;
+  border:1.5px solid rgba(255,255,255,.1);background:transparent;
+  user-select:none;
+  /* 提前告诉浏览器"这个元素会位移"：拖动时它就会被提升到独立图层，
+     不用每帧重新布局。不加也能跑，但节点一多差别很明显。 */
+  will-change:transform}
+/* 分组 = 边框颜色（border-color 由 JS 按 stage 内联给）。
+   零额外元素：边框本来就有，只是换了颜色。
+   选中态加一圈外环，跟分组色并存 —— 不能只改 border-color，
+   否则选中时分组色就看不见了。 */
+.yc-node.sel{box-shadow:0 0 0 2px rgba(77,159,255,.85)}
+.yc-node img{width:100%;height:100%;object-fit:contain;display:block;
+  background:transparent;border-radius:7px;
+  /* 默认拖动 = 移动图片。只有按住 Alt 拖动才会变成"把图发给对话框" ——
+    日常调整布局是高频操作，不能被"拖出去"误伤。 */
+  pointer-events:auto;-webkit-user-drag:none;cursor:move}
+
+/* 视频 / 音频 / 文件的占位卡：没有缩略图，就画一张能认出"这是什么"的卡。
+   为什么不直接挂 <video>：一张卡一个解码器，十几张视频同时挂着会吃满内存。 */
+.yc-node .yc-media{width:100%;height:100%;border-radius:7px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:2px;padding:6px;box-sizing:border-box;overflow:hidden;
+  background:rgba(255,255,255,.045)}
+.yc-node .yc-media .ic{font-size:20px;line-height:1;color:#8fa8c8}
+.yc-node .yc-media.video .ic{color:#9ccbff}
+.yc-node .yc-media.audio .ic{color:#7be0b0}
+.yc-node .yc-media.file .ic{color:#c8b48f}
+.yc-node .yc-media .nm2{font-size:10px;color:#b8bfc8;max-width:100%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.yc-node .yc-media .ext{font-size:9px;color:#6c737c;letter-spacing:.06em}
+.yc-node .yc-media .tip2{font-size:9px;color:#5c626b;margin-top:2px}
+/* 卡片上的播放按钮 */
+.yc-node .yc-media .playbtn{font:inherit;font-size:10.5px;cursor:pointer;
+  margin-top:4px;padding:3px 10px;border-radius:6px;
+  border:1px solid rgba(77,159,255,.5);background:rgba(77,159,255,.18);
+  color:#9ccbff}
+.yc-node .yc-media .playbtn:hover{background:rgba(77,159,255,.3)}
+.yc-node .yc-media .playbtn:disabled{opacity:.5;cursor:default}
+.yc-node .yc-media .tip2.err{color:#ff9ca1}
+/* 播放中：视频铺满整张卡，**四边不留黑**。
+   以前是"顶部一条拖动条 + 下面 contain 视频"，结果是：
+     · 拖动条占掉一条高度，视频被压小；
+     · contain 遇上 1px 的取整误差就露黑边。
+   现在：视频绝对定位铺满、object-fit:cover（比例已经按视频真实宽高纠正，
+   cover 最多裁掉取整的那 1px，看不出来）；拖动条改成悬浮在顶上，
+   平时透明，悬停才显形。 */
+.yc-node .yc-media.playing{padding:0;gap:0;position:relative;
+  background:transparent;overflow:hidden;border-radius:7px}
+.yc-node .yc-media.playing video{position:absolute;inset:0;
+  width:100%;height:100%;object-fit:cover;display:block;
+  background:transparent;border-radius:7px}
+.yc-node .yc-media.playing audio{width:100%;margin:auto 0;pointer-events:auto}
+.yc-node .yc-media.playing .hd2{position:absolute;left:0;right:0;top:0;z-index:2;
+  display:flex;align-items:center;gap:6px;padding:3px 6px;cursor:move;
+  font-size:9.5px;color:#c3cad3;white-space:nowrap;overflow:hidden;
+  background:linear-gradient(rgba(0,0,0,.55),transparent);
+  opacity:0;transition:opacity .12s}
+.yc-node:hover .yc-media.playing .hd2,
+.yc-node .yc-media.playing .hd2:hover{opacity:1}
+.yc-node .yc-media.playing .hd2 .nm2{overflow:hidden;text-overflow:ellipsis;
+  flex:1;min-width:0}
+/* 原生全屏时铺满屏幕：这时候应该 contain + 黑底，
+   而不是像卡片里那样裁边（全屏就是要看全画面）。 */
+.yc-node video:fullscreen{object-fit:contain !important;
+  background:#000 !important;width:100vw !important;height:100vh !important}
+/* 视频封面：铺满卡片，播放按钮浮在上面 */
+.yc-node .yc-media.hasposter{position:relative;overflow:hidden;padding:0;
+  background:transparent}
+.yc-node .yc-media.hasposter .poster{position:absolute;inset:0;width:100%;
+  height:100%;object-fit:cover;border-radius:7px}
+.yc-node .yc-media.hasposter .ic,
+.yc-node .yc-media.hasposter .playbtn{position:relative;z-index:2}
+.yc-node .yc-media.hasposter .ic{opacity:0}
+/* 有封面：**只留右下角一个圆键**。
+   文件名压在图上看不清，也没人靠它认卡片 —— 节点名在角标/档案里另有地方看。 */
+.yc-node .yc-media.hasposter .playbtn{
+  position:absolute;right:7px;bottom:7px;z-index:3;margin:0;
+  width:30px;height:30px;padding:0;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  font-size:11px;line-height:1;background:rgba(12,14,18,.72);color:#fff;
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:0 2px 8px rgba(0,0,0,.55)}
+.yc-node .yc-media.hasposter .playbtn:hover{background:rgba(77,159,255,.9);
+  border-color:#fff;color:#fff}
+.yc-node .yc-media.hasposter .playbtn:disabled{opacity:.55}
+.yc-node .yc-media.hasposter{background:linear-gradient(transparent 40%,
+  rgba(0,0,0,.55))}
+/* 按住 Alt：所有图亮起蓝框 = 现在拖动是"复制一份"（Photoshop 的习惯）。
+   没有这个反馈，修饰键就等于没做。 */
+.yc-root.altmode .yc-node img{cursor:copy;outline:2px solid #4d9fff;
+  outline-offset:-2px}
+.yc-root.altmode .yc-node:hover img{outline-color:#7bc0ff}
+
+/* 发到对话框：图左下角一个小按钮，点一下就进对话框附件栏。
+   为什么用点击而不是拖拽：拖拽和"移动图片"抢同一个手势，误触代价高。 */
+.yc-node .yc-send{position:absolute;left:-9px;bottom:-9px;width:19px;height:19px;
+  border-radius:50%;z-index:6;display:grid;place-items:center;
+  font-size:10px;line-height:1;color:#8b9196;cursor:pointer;user-select:none;
+  background:#15181c;border:2px solid #4a505a;opacity:0;transition:.12s}
+.yc-node:hover .yc-send{opacity:1}
+.yc-node .yc-send:hover{border-color:#4d9fff;color:#4d9fff;background:#1d2530}
+.yc-node .yc-send.busy{opacity:1;color:#f5a524;border-color:#f5a524}
+
+/* 操作反馈（右下角浮一条，2.5 秒自动消失） */
+.yc-toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:40;
+  font-size:12px;padding:7px 16px;border-radius:16px;
+  background:rgba(24,27,32,.97);border:1px solid rgba(255,255,255,.14);
+  color:#dfe3e8;box-shadow:0 8px 26px rgba(0,0,0,.55);pointer-events:none;
+  white-space:nowrap}
+.yc-toast.bad{color:#ff9ca1;border-color:rgba(242,84,91,.5)}
+
+/* 判定：右上角外一个 7px 小点。分组靠边框色，这里只表示判定。 */
+.yc-node .yc-judge{position:absolute;right:-5px;top:-5px;width:7px;height:7px;
+  border-radius:50%;z-index:4;border:1.5px solid #0a0b0d}
+
+/* 改大小手柄：不要蓝色方块了。改成右下角一个看不见的抓取区 ——
+   功能还在（拖右下角能改大小），但视觉上不出现任何色块。 */
+.yc-node .yc-resize{position:absolute;right:0;bottom:0;width:16px;height:16px;
+  cursor:nwse-resize;background:transparent;border:none;z-index:2}
+/* .yc-node .nm 已删 —— 它是盖在图底部的那条深色渐变。
+   素材选择弹窗里的 .yc-pick .it .nm 是另一个规则，不受影响。 */
+
+/* 卡片名：左上角、卡片外。没名字时显示一个很淡的「+ 命名」，点一下就能编辑。
+   放在卡片外是因为：图片区域一点都不能挡。 */
+/* 页签没了，名字只让出右上角判定点（约 14px）的位置 */
+.yc-node .yc-name{position:absolute;left:-2px;top:-19px;max-width:calc(100% - 14px);
+  font-size:10.5px;line-height:16px;padding:0 5px;border-radius:4px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  cursor:text;z-index:4;user-select:none;
+  color:#c9ced6;background:rgba(30,33,38,.92);border:1px solid rgba(255,255,255,.1)}
+.yc-node .yc-name:hover{background:rgba(48,52,60,.95);border-color:rgba(255,255,255,.2)}
+.yc-node .yc-name.empty{color:#5c626b;background:transparent;border-color:transparent;
+  opacity:0}
+/* 空名字：鼠标移到节点上才露出来，平时不干扰 */
+.yc-node:hover .yc-name.empty{opacity:.75}
+.yc-node .yc-name input{font:inherit;color:#e8e9ec;background:transparent;border:none;
+  outline:none;width:100px;padding:0}
+.yc-node .mock{position:absolute;left:4px;top:5px;font-size:9px;padding:1px 5px;
+  border-radius:8px;background:rgba(242,84,91,.88);color:#fff}
+
+/* ── 连线端口 ──
+   图片右侧一个"出"，生图卡片左侧一个"进"。
+   平时很淡，鼠标移到节点上才亮 —— 不然每张图边上挂个圆点，画面全是点。 */
+.yc-port{position:absolute;top:50%;width:12px;height:12px;margin-top:-6px;
+  border-radius:50%;z-index:6;cursor:crosshair;
+  background:#15181c;border:2px solid #4a505a;
+  opacity:0;transition:opacity .12s, border-color .12s}
+.yc-node:hover .yc-port{opacity:1}
+.yc-port.out{right:-7px}
+.yc-port.in{left:-7px}
+.yc-port:hover{border-color:#4d9fff;background:#4d9fff;opacity:1}
+.yc-port.on{border-color:#4d9fff;background:#4d9fff;opacity:1}
+
+.yc-node .yc-name{cursor:grab}
+.yc-node.sel .yc-name{cursor:move}
+
+/* ── 生图卡片 ──
+   它不是图，是一张"配方表"：提示词 + 模型 + 连进来的参考图 + 生成按钮。
+   故意不做成漂亮的图标卡片 —— 提示词要能直接读、直接改。 */
+.yc-node.gen{background:#14161a;border-radius:9px;overflow:visible}
+.yc-gen{position:absolute;inset:0;display:flex;flex-direction:column;
+  border-radius:8px;overflow:hidden;background:#14161a}
+.yc-gen .hd{display:flex;align-items:center;gap:6px;padding:6px 9px;
+  border-bottom:1px solid rgba(255,255,255,.08);font-size:11px;color:#8b9199;
+  background:rgba(255,255,255,.03)}
+.yc-gen .hd b{color:#e8e9ec;font-size:11.5px;font-weight:600}
+.yc-gen .hd .sp{flex:1}
+.yc-gen textarea{flex:1;min-height:0;resize:none;border:none;outline:none;
+  background:transparent;color:#dfe3e8;font:11.5px/1.55 inherit;padding:8px 9px;
+  cursor:text}
+.yc-gen .ft{display:flex;align-items:center;gap:6px;padding:6px 8px;
+  border-top:1px solid rgba(255,255,255,.08);font-size:10.5px;color:#7b828b}
+.yc-gen .ft .sp{flex:1}
+.yc-gen .ft button{font:inherit;font-size:11px !important;padding:3px 10px !important;
+  border-radius:6px !important;cursor:pointer;
+  border:1px solid rgba(77,159,255,.5) !important;
+  background:rgba(77,159,255,.18) !important;color:#9ccbff !important}
+.yc-gen .ft button:hover{background:rgba(77,159,255,.3) !important}
+.yc-gen .ft button:disabled{opacity:.5;cursor:default}
+.yc-gen .ft select{font:inherit;font-size:10.5px;padding:1px 4px;border-radius:5px;
+  border:1px solid rgba(255,255,255,.16);background:#1b1e23;color:#cfd4da;
+  cursor:pointer;outline:none;max-width:74px}
+.yc-gen .ft select:hover{border-color:rgba(255,255,255,.3)}
+.yc-gen .st{padding:4px 9px;font-size:10.5px;color:#f5a524;
+  border-top:1px solid rgba(255,255,255,.06);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.yc-gen .st.err{color:#ff9ca1}
+
+/* ── 工作台卡片 ──
+   卡片是"把手"：只说这是干什么的、连了什么、一个运行按钮。
+   真正的参数很少（现在只有拆图），所以不做全屏面板，直接放卡片里。 */
+.yc-node.wb{background:#14161a;border-radius:9px;overflow:visible}
+.yc-wb{position:absolute;inset:0;display:flex;flex-direction:column;
+  border-radius:8px;overflow:hidden;background:#14161a}
+.yc-wb .hd{display:flex;align-items:center;gap:6px;padding:6px 9px;
+  border-bottom:1px solid rgba(255,255,255,.08);font-size:11px;color:#8b9199;
+  background:rgba(255,255,255,.03)}
+.yc-wb .hd b{color:#e8e9ec;font-size:11.5px;font-weight:600}
+.yc-wb .hd .sp{flex:1}
+.yc-wb .bd{flex:1;min-height:0;padding:8px 9px;font:11.5px/1.55 inherit;
+  color:#9aa1a9;overflow:hidden;display:flex;flex-direction:column;gap:6px}
+.yc-wb .bd .row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;
+  font-size:10.5px;color:#7b828b}
+.yc-wb .bd input{font:inherit;font-size:10.5px;padding:2px 5px;border-radius:5px;
+  border:1px solid rgba(255,255,255,.16);background:#1b1e23;color:#cfd4da;
+  outline:none;min-width:0}
+.yc-wb .bd input[type=number]{width:48px}
+.yc-wb .bd input.txt{flex:1}
+.yc-wb .bd input:hover,.yc-wb .bd input:focus{border-color:rgba(77,159,255,.55)}
+.yc-wb .bd select{font:inherit;font-size:10.5px;padding:1px 4px;border-radius:5px;
+  border:1px solid rgba(255,255,255,.16);background:#1b1e23;color:#cfd4da;
+  cursor:pointer;outline:none}
+.yc-wb .ft{display:flex;align-items:center;gap:6px;padding:6px 8px;
+  border-top:1px solid rgba(255,255,255,.08);font-size:10.5px;color:#7b828b}
+.yc-wb .ft .sp{flex:1}
+.yc-wb .ft button{font:inherit;font-size:11px !important;padding:3px 10px !important;
+  border-radius:6px !important;cursor:pointer;
+  border:1px solid rgba(77,159,255,.5) !important;
+  background:rgba(77,159,255,.18) !important;color:#9ccbff !important}
+.yc-wb .ft button:hover{background:rgba(77,159,255,.3) !important}
+.yc-wb .ft button:disabled{opacity:.45;cursor:default}
+.yc-wb .st{padding:4px 9px;font-size:10.5px;color:#f5a524;
+  border-top:1px solid rgba(255,255,255,.06);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.yc-wb .st.err{color:#ff9ca1}
+
+.yc-add{position:absolute;z-index:20;background:#1a1d22;border:1px solid rgba(255,255,255,.1);
+  border-radius:9px;padding:5px;min-width:132px;box-shadow:0 10px 26px rgba(0,0,0,.5)}
+.yc-add .hd2{font-size:10px;color:#5c626b;padding:3px 8px 5px}
+.yc-add .it{padding:5px 9px;border-radius:6px;font-size:11.5px;color:#cfd4da;
+  cursor:pointer;white-space:nowrap}
+.yc-add .it:hover{background:rgba(77,159,255,.18);color:#9ccbff}
+.yc-add .sub{font-size:10px;color:#6c737c;padding:2px 9px 4px}
+
+/* ── 分组容器 ──
+   它不是"框住并裁剪"，只是**标出范围**：半透明底 + 虚线边，画在所有内容之后。
+   拖它 = 连里面的图一起走。 */
+.yc-node.grp{background:rgba(140,180,255,.05);border-style:dashed;
+  border-radius:10px}
+.yc-node.grp.sel{background:rgba(77,159,255,.08)}
+.yc-name.grpname{top:-19px;font-size:11px;font-weight:600;color:#9fb6d4;
+  text-shadow:0 1px 2px rgba(0,0,0,.85)}
+.yc-name.grpname.empty{color:#6c737c}
+
+/* 连线本身 */
+.yc-links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+.yc-links path{pointer-events:stroke;cursor:pointer}
+
+.yc-root .yc-chip{font-size:11px;padding:3px 9px;border-radius:20px;cursor:pointer;
+  background:rgba(255,255,255,.05);color:#8b8f96;border:1px solid transparent;
+  user-select:none;transition:.12s}
+.yc-root .yc-chip:hover{background:rgba(255,255,255,.1);color:#e8e9ec}
+.yc-root .yc-chip.off{opacity:.35}
+/* 用 !important 兜底：DSH 里别的插件会用「容器 button{...}」重置按钮，
+   特异性 (0,1,1) 压过 .yc-btn (0,1,0)，画布按钮会变默认样子。 */
+.yc-root .yc-btn{font:inherit !important;font-size:12px !important;cursor:pointer;
+  padding:5px 12px !important;border-radius:7px !important;
+  border:1px solid rgba(255,255,255,.16) !important;
+  background:rgba(255,255,255,.07) !important;color:#e8e9ec !important;
+  line-height:1.5 !important}
+.yc-root .yc-btn:hover{background:rgba(255,255,255,.13) !important}
+.yc-root .yc-btn.primary{background:#4d9fff !important;border-color:#4d9fff !important;color:#fff !important}
+.yc-root .yc-btn.close{background:rgba(242,84,91,.14) !important;
+  border-color:rgba(242,84,91,.4) !important;color:#ff9ca1 !important}
+.yc-root .yc-btn.close:hover{background:rgba(242,84,91,.26) !important}
+.yc-spacer{flex:1}
+.yc-foot{position:absolute;left:50%;transform:translateX(-50%);bottom:16px;z-index:5;
+  display:flex;gap:7px;align-items:center;padding:9px 13px;border-radius:12px;
+  background:rgba(20,22,26,.97);border:1px solid rgba(255,255,255,.12);
+  box-shadow:0 10px 34px rgba(0,0,0,.6);max-width:calc(100vw - 32px);
+  flex-wrap:wrap;justify-content:center}
+.yc-grp{display:flex;gap:5px;align-items:center;padding-right:7px;
+  border-right:1px solid rgba(255,255,255,.12)}
+.yc-sep{width:1px;height:18px;background:rgba(255,255,255,.12)}
+.yc-tip{position:absolute;left:50%;transform:translateX(-50%);bottom:74px;z-index:5;
+  font-size:11.5px;color:#6b727b;text-align:center;pointer-events:none;line-height:1.8}
+.yc-zoom{font-size:11.5px;color:#8b8f96;min-width:44px;text-align:center}
+.yc-menu{position:fixed;z-index:20;background:rgba(26,28,33,.98);border-radius:9px;
+  border:1px solid rgba(255,255,255,.12);padding:5px;min-width:160px;
+  box-shadow:0 12px 32px rgba(0,0,0,.6)}
+.yc-menu .it{display:flex;align-items:center;gap:8px;padding:7px 11px;border-radius:6px;
+  font-size:12.5px;cursor:pointer;white-space:nowrap}
+.yc-menu .it:hover{background:rgba(255,255,255,.08)}
+.yc-menu .it .d{width:7px;height:7px;border-radius:50%}
+.yc-menu .sep{height:1px;background:rgba(255,255,255,.1);margin:4px 6px}
+.yc-menu .it.danger:hover{background:rgba(242,84,91,.2);color:#ff9ca1}
+.yc-hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  text-align:center;color:#4a5058;font-size:12.5px;line-height:2.1;pointer-events:none}
+.yc-zoomimg{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.93);
+  display:grid;place-items:center;cursor:zoom-out;overflow:hidden}
+.yc-zoomimg img{max-width:92vw;max-height:88vh;border-radius:8px;
+  transition:transform .06s linear;cursor:zoom-in;will-change:transform}
+.yc-zoomimg .hint{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);
+  font-size:11.5px;color:#9aa0a8;background:rgba(20,22,26,.9);
+  padding:5px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.1);
+  pointer-events:none;white-space:nowrap}
+.yc-load{padding:40px;text-align:center;color:#6b727b;font-size:12.5px}
+.yc-archive{position:fixed;right:16px;top:56px;bottom:76px;width:min(340px,38vw);
+  z-index:36;display:flex;flex-direction:column;
+  background:rgba(20,22,26,.98);border:1px solid rgba(255,255,255,.13);
+  border-radius:11px;box-shadow:0 16px 48px rgba(0,0,0,.72);overflow:hidden}
+.yc-archive .hd{display:flex;align-items:center;gap:8px;padding:10px 12px;
+  border-bottom:1px solid rgba(255,255,255,.09);flex:0 0 auto}
+.yc-archive .hd b{font-size:12.5px}
+.yc-archive .bd{flex:1;overflow:auto;padding:12px;min-height:0}
+.yc-pick{position:fixed;inset:0;z-index:35;background:rgba(0,0,0,.72);
+  display:grid;place-items:center;padding:24px}
+.yc-pick .box{width:min(760px,92vw);max-height:82vh;display:flex;flex-direction:column;
+  background:#14161a;border:1px solid rgba(255,255,255,.12);border-radius:12px;
+  overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.7)}
+.yc-pick .hd{display:flex;align-items:center;gap:9px;padding:12px 14px;
+  border-bottom:1px solid rgba(255,255,255,.08)}
+.yc-pick .hd b{font-size:13px}
+.yc-pick .bd{flex:1;overflow:auto;padding:12px;
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.yc-pick .it{position:relative;border-radius:7px;overflow:hidden;cursor:pointer;
+  aspect-ratio:1;border:1px solid rgba(255,255,255,.1);background:#0d0e10}
+.yc-pick .it:hover{border-color:#4d9fff}
+.yc-pick .it img{width:100%;height:100%;object-fit:cover;display:block}
+.yc-pick .it .nm{position:absolute;left:0;right:0;bottom:0;padding:2px 5px;font-size:9.5px;
+  background:linear-gradient(transparent,rgba(0,0,0,.86));color:#d6d9de;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+`
+
+    let cssDone = false
+    /* 同 yh-style：元素在但内容是旧的，就就地换掉（热替换时不会跳过注入） */
+    function ensureCss() {
+      const old = document.getElementById('yc-style')
+      if (old) {
+        if (old.textContent !== CSS) old.textContent = CSS
+        cssDone = true
+        return
+      }
+      cssDone = true
+      const el = document.createElement('style')
+      el.id = 'yc-style'
+      el.textContent = CSS
+      document.head.appendChild(el)
+    }
+
+    const NODE_W = 180
+
+    function Canvas(props) {
+      const onClose = (props && props.onClose) || null
+      // 画布属于一个项目：pid 决定看哪些节点
+      const pid = props.pid || ''
+      const externalReloadKey = props.reloadKey || 0
+      const [reloadKeyLocal, setReloadKeyLocal] = useState(0)
+      // 外部按钮 + 内部自动刷新，任一变化都重拉
+      const reloadKey = externalReloadKey + reloadKeyLocal
+      const onBack = props.onBack || null
+      // mode='full' 全屏浮层 / 'panel' 嵌在侧栏里
+      const mode = (props && props.mode) || 'full'
+      const emb = mode === 'panel'
+      ensureCss()
+
+      const [view, setView] = useState({ x: 60, y: 90, z: 1 })
+      const [nodes, setNodes] = useState(null)      // 画布节点
+      const [srcs, setSrcs] = useState({})          // path -> dataURL
+      const [sel, setSel] = useState([])   // 选中的 nodeId 数组
+      const [menu, setMenu] = useState(null)
+      const [err, setErr] = useState('')
+      const [hidden, setHidden] = useState([])
+      const [dirty, setDirty] = useState(false)
+      /* 双击看大图：{ src, z }。z 由滚轮控制 ——
+         细节图（五官、材质）不放大根本看不清，这是看图的基本需求。 */
+      const [zoom, setZoom] = useState(null)
+
+      /* 看大图：先拿缩略图立刻显示，再后台换原图。
+         这样点下去是"瞬间有反应"，而不是等 2MB 的原图传完才出现。 */
+      const openZoom = useCallback((n, preload) => {
+        if (!n || !n.path) return
+        /* 视频/音频不拉缩略图，直接把文件取回来自播。
+           用 blob: URL 而不是 data: —— 几十 MB 的 dataURL 存进 state
+           会被反复拷贝，内存和卡顿都吃不消。 */
+        const media = (preload && preload.media) || n.media || 'image'
+        if (media === 'video' || media === 'audio') {
+          /* 卡片上已经在播的那份 blob 直接复用 —— 同一个文件取第二遍
+             既慢又占内存。只有没预载（比如双击）才去拉。 */
+          if (preload && preload.src) {
+            setZoom({ src: preload.src, z: 1, path: n.path, full: true,
+                      media, objUrl: null })
+            return
+          }
+          setZoom({ src: null, z: 1, path: n.path, full: false, media, loading: true })
+          ;(async () => {
+            try {
+              const v = await call(rpc, 'media', { path: n.path })
+              if (!v?.ok || !v.dataBase64) throw new Error(v?.error || '读不到文件')
+              const bin = atob(v.dataBase64)
+              const buf = new Uint8Array(bin.length)
+              for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+              const url = URL.createObjectURL(
+                new Blob([buf], { type: v.mediaType || 'application/octet-stream' }))
+              setZoom((cur) => {
+                if (!cur || cur.path !== n.path) { URL.revokeObjectURL(url); return cur }
+                if (cur.objUrl) URL.revokeObjectURL(cur.objUrl)
+                return { ...cur, src: url, objUrl: url, loading: false }
+              })
+            } catch (err) {
+              setZoom((cur) => (cur && cur.path === n.path)
+                ? { ...cur, loading: false, err: String(err?.message || err) } : cur)
+            }
+          })()
+          return
+        }
+        const thumb = srcs[n.path]
+        setZoom({ src: thumb || null, z: 1, path: n.path, full: false })
+        ;(async () => {
+          try {
+            const v = await call(rpc, 'image', { path: n.path })
+            if (!v?.dataBase64) return
+            const full = `data:${v.mediaType || 'image/png'};base64,${v.dataBase64}`
+            setZoom((cur) => (cur && cur.path === n.path)
+              ? { ...cur, src: full, full: true } : cur)
+          } catch { /* 原图拉不到就继续看缩略图 */ }
+        })()
+      }, [srcs, rpc])
+
+      /* 是否按住 Alt。按住时所有图片亮蓝框，表示"现在拖出去=发文件"。
+         没有视觉反馈，修饰键就等于没做。 */
+      const [altDown, setAltDown] = useState(false)
+      /* 操作反馈：一条自动消失的短提示。 */
+      const [toast, setToast] = useState(null)   // { text, bad }
+      const toastTimer = useRef(null)
+      const say = useCallback((text, bad) => {
+        setToast({ text, bad: !!bad })
+        clearTimeout(toastTimer.current)
+        toastTimer.current = setTimeout(() => setToast(null), 2600)
+      }, [])
+      useEffect(() => {
+        const dn = (e) => { if (e.key === 'Alt' || e.altKey) setAltDown(true) }
+        const up = (e) => { if (e.key === 'Alt' || !e.altKey) setAltDown(false) }
+        const blur = () => setAltDown(false)   // Alt+Tab 切走再回来，别卡在亮着
+        window.addEventListener('keydown', dn)
+        window.addEventListener('keyup', up)
+        window.addEventListener('blur', blur)
+        return () => {
+          window.removeEventListener('keydown', dn)
+          window.removeEventListener('keyup', up)
+          window.removeEventListener('blur', blur)
+        }
+      }, [])
+      const [projectName, setProjectName] = useState('')
+      const [pickerOpen, setPickerOpen] = useState(false)
+      const [pickerAssets, setPickerAssets] = useState(null)
+
+      /* 连线 + 生图卡片 */
+      const [edges, setEdges] = useState([])
+      /* 拖动时要读"当前有哪些连线"，但拖动不经过 React，
+         读不到最新的 edges state —— 用 ref 保持一份同步。 */
+      useEffect(() => { linksRef.current = edges || [] }, [edges])
+      const [linkTo, setLinkTo] = useState(null)   // 拉线时的线尾（世界坐标）
+      const [genBusy, setGenBusy] = useState({})   // nodeId -> 状态文字
+      /* 发请求前的预览：{ nodeId, loading, data, error }。
+         内容全由后端算（genPrep → preview），因为参考图位次和价格都在后端。 */
+      const [prev, setPrev] = useState(null)
+      /* 卡片上直接播放：nodeId → { loading, src, err }
+         只有点了播放的视频/音频才会取字节，没点的一张都不下载。 */
+      const [mediaPlay, setMediaPlay] = useState({})
+      /* 已经建过的 blob: URL，卸载/换片时统一释放，不然内存一直涨 */
+      const blobUrls = useRef({})
+      /* 正在截封面的节点（防止重复截） */
+      const posterBusyRef = useRef({})
+      /* 加节点菜单：类型清单从后端读（studio.nodeTypes），
+         前端不写死 —— 否则菜单和 src/nodetypes.py 必然分叉。 */
+      const [addOpen, setAddOpen] = useState(false)
+      const [addPos, setAddPos] = useState({ x: 20, y: 200 })
+      /* 双击位置的世界坐标：新节点就落在那儿（不是落在画布默认空位） */
+      const [addWorld, setAddWorld] = useState(null)
+      /* 类型声明也可以由外面预加载（宿主一次性取回后传给画布）；
+         没给就自己拉。测试里就是靠这条把声明喂进来，
+         免得为了测试在渲染代码里再写一份假文案。 */
+      const [nodeTypes, setNodeTypes] = useState(props.nodeTypes || null)
+
+      /* 类型声明要在**页面一打开**就拿到，不能等用户点加节点菜单 ——
+         否则已有工作台节点会画成"读不到类型"的空卡片。 */
+      useEffect(() => {
+        if (!rpc) return
+        let alive = true
+        ;(async () => {
+          try {
+            const r = await call(rpc, 'nodeTypes', {})
+            if (alive && r?.ok) setNodeTypes(r.types || [])
+          } catch { /* 读不到就退化成"未知工作台"，不弹错 */ }
+        })()
+        return () => { alive = false }
+      }, [rpc])
+
+      /* 卡片上能选的模型 = 设置页勾选过的图像模型（按供应商）。
+         一次性取回来，不按卡片去问 —— 画布上开十张卡片不该发十次请求。
+         外面预加载了就先用（宿主/测试可以喂，省一次往返）。 */
+      const GEN_KINDS = [['image', '图片'], ['video', '视频'], ['audio', '音频']]
+      const GEN_KIND_LABEL = { image: '生图', video: '生视频', audio: '生音频' }
+      const [modelChoices, setModelChoices] = useState(props.modelChoices || [])
+      useEffect(() => {
+        if (!rpc) return
+        let alive = true
+        ;(async () => {
+          try {
+            const d = await call(rpc, 'config', {})
+            const cf = d && d.config
+            if (!alive || !cf) return
+            const list = []
+            const reg2 = cf.registry || {}
+            Object.keys(cf.providers || {}).forEach((pid) => {
+              const p = cf.providers[pid] || {}
+              const cat = p.catalog || { items: [] }
+              const label = (reg2[pid] || {}).label || pid
+              ;(cat.items || []).forEach((it) => {
+                // 三类都收：卡片上切到「视频」时要用视频模型。
+                // unknown 归到图片那类 —— 判不出来的多半是生图模型，
+                // 而"没得选"比"选错了再报错"更让人困惑。
+                if (it.on) {
+                  // 价格一起带上：卡片上要显示"这一下大概多少钱"。
+                  const meta = cat.priceMeta || {}
+                  list.push({ pid, id: it.id, label,
+                              kind: it.kind === 'unknown' ? 'image' : it.kind,
+                              price: typeof it.price === 'number' ? it.price : null,
+                              priceFrom: !!it.priceFrom,
+                              currency: meta.currency || 'USD' })
+                }
+              })
+            })
+            setModelChoices(list)
+          } catch { /* 读不到就只显示"跟随设置"，不生图以外的错 */ }
+        })()
+        return () => { alive = false }
+      }, [rpc])
+      const linkRef = useRef(null)                 // 正在从哪个节点拉线
+      const genTimers = useRef({})                 // nodeId -> 保存防抖 timer
+
+      const drag = useRef(null)
+      const pan = useRef(null)
+      /* 拖动合帧用：最新鼠标位置 + 已排队的 rAF id */
+      const dragPoint = useRef(null)
+      const rafRef = useRef(0)
+      const flushDragRef = useRef(null)
+      /* 节点 DOM 句柄：拖动时直接改 style，不经过 React */
+      const nodeEls = useRef({})
+      /* 连线 SVG 与当前连线表：拖动时要直接改 path，读到的是最新一份 */
+      const svgRef = useRef(null)
+      const linksRef = useRef([])
+      /* 参考线的两个 DOM（一竖一横）：拖动时直接改，不走 state */
+      const guideEls = useRef({ v: null, h: null })
+      const paintGuidesRef = useRef(null)
+      /* 最后一次鼠标按下是不是发生在画布里。
+         全局快捷键（Delete / Ctrl+Z 这类会改画布状态的键）只在"用户刚点过画布"时响应，
+         否则在对话框打字按退格会把画布上的节点删掉 —— 真的发生过。 */
+      const canvasHadPointer = useRef(false)
+      /* 吸附参考线开关。存 localStorage 属于「可丢失的 UI 偏好」，
+         ADR-0001 允许 —— 项目数据仍然只在 Python 侧。 */
+      const [snapOn, setSnapOn] = useState(() => {
+        try {
+          const v = globalThis.localStorage
+            ? globalThis.localStorage.getItem('youhui.snap')
+            : null
+          return v === null ? true : v === '1'
+        } catch { return true }
+      })
+      const snapRef = useRef(snapOn)
+      useEffect(() => {
+        snapRef.current = snapOn
+        try {
+          if (globalThis.localStorage) {
+            globalThis.localStorage.setItem('youhui.snap', snapOn ? '1' : '0')
+          }
+        } catch { /* 隐私模式写不进去，忽略 */ }
+      }, [snapOn])
+      const fitRef = useRef(null)
+      const viewRef = useRef(view)
+      viewRef.current = view
+
+      /* ---- 载入：这个项目的节点 ---- */
+      /* 视口只在「第一次打开这个项目」时用存档里的值。
+         为什么：这个 effect 会因为 reloadKey 变化（自动轮询发现文件被改、
+         生成完刷新）反复执行。如果每次都 setView(存档)，用户正在缩放/平移的
+         视角就被拽回去 —— 表现出来的就是"画面跳来跳去"。 */
+      const viewLoadedFor = useRef('')
+      useEffect(() => {
+        if (!pid) return
+        let alive = true
+        ;(async () => {
+          try {
+            const d = await call(rpc, 'projectOpen', { pid })
+            if (!alive) return
+            if (!d?.ok) { setErr(d?.error || '打不开项目'); setNodes([]); return }
+            const proj = d.project || {}
+            const v = proj.view
+            const first = viewLoadedFor.current !== pid
+            if (first && v && typeof v.x === 'number') {
+              setView(v)
+              viewLoadedFor.current = pid
+            }
+            const list = (proj.nodes || []).map((n) => ({
+              id: n.id,
+              path: n.file,
+              assetId: n.assetId,
+              // 节点类型（后端 src/nodetypes.py 是唯一真相）。
+              // 老数据没有 type：按 kind 推，推不出来就是图片。
+              type: n.type || (n.kind === 'gen' ? 'gen' : 'asset'),
+              // 素材种类：图片 / 视频 / 音频 / 文件（后端判定）
+              media: n.media || 'image',
+              kind: n.kind,
+              label: n.assetId ? String(n.assetId).split('/').pop() : '',
+              stage: n.stage || 'draft',
+              x: n.x, y: n.y, w: n.w, h: n.h,
+              aspect: n.aspect || null,     // 原图宽高比，拖大小时锁它
+              archive: n.archive || null,   // 档案（出生/判定/关系/去处）
+              name: n.name || '',           // 用户起的名字
+              cfg: n.cfg || null,           // 生图卡片的提示词/模型/尺寸
+              params: n.params || null,     // 工作台自己的参数（拆图的 skip 等）
+            }))
+            setNodes(list)
+            setEdges(proj.edges || [])
+            setProjectName(proj.name || '')
+            if (first && !v) {
+              setTimeout(() => {
+                if (alive) fitRef.current && fitRef.current(list, hidden)
+              }, 60)
+            }
+          } catch (e) {
+            if (alive) { setErr(String(e?.message || e)); setNodes([]) }
+          }
+        })()
+        return () => { alive = false }
+      }, [pid, reloadKey])
+
+      /* ---- 自动刷新：项目文件变了就重拉 ----
+         生成工具在 Node 侧跑完会把节点写进项目 JSON，
+         画布不知道，所以这里轻量轮询 mtime（RPC 里只是 fs.stat，不 spawn Python）。
+         只在「没在拖东西」的时候拉，避免打断操作。 */
+      const lastMtime = useRef(0)
+      /* 自己刚保存完的两秒内，别把"自己写的文件"当成外部改动去重载 ——
+         否则每拖一下都会触发一次重载，撤销历史被清空、视角还可能抖。 */
+      const quietUntil = useRef(0)
+      useEffect(() => {
+        if (!pid || !rpc) return
+        let alive = true
+        let busy = false
+
+        const check = async () => {
+          if (!alive || busy) return
+          if (Date.now() < quietUntil.current) return
+          busy = true
+          try {
+            const d = await call(rpc, 'projectStat', { pid })
+            if (!alive || !d?.ok) return
+            const mt = d.mtime || 0
+            if (mt && lastMtime.current && mt !== lastMtime.current) {
+              // 拖拽/改大小进行中就别刷，等它结束
+              if (!drag.current && !resize.current && !pan.current) {
+                lastMtime.current = mt
+                /* 项目文件被别人改了（生成工具写进了新节点 / agent 改了画布）
+                   → 撤销栈作废。
+                   为什么：撤销是拿"旧快照"跟"当前"比，把不在快照里的节点
+                   当成"用户刚加的"删掉。外部改动之后，那些节点不是用户加的，
+                   按一下 Ctrl+Z 就会把它们连人带线一起删掉 —— 真的发生过，
+                   用户的第一版结果节点就是这样没的。 */
+                undoStack.current = []
+                redoStack.current = []
+                setCanUndo(false)
+                setCanRedo(false)
+                setReloadKeyLocal((k) => k + 1)
+              }
+            } else if (mt && !lastMtime.current) {
+              lastMtime.current = mt
+            }
+          } catch { /* 网络抖动忽略 */ }
+          finally { busy = false }
+        }
+
+        const timer = setInterval(check, 2500)
+        return () => { alive = false; clearInterval(timer) }
+      }, [pid, rpc])
+
+      /* ---- 缩略图 ---- */
+      useEffect(() => {
+        if (!nodes || !nodes.length || !pid) return
+        let alive = true
+        ;(async () => {
+          /* 一次拿回整个项目的**缩略图**（720px JPEG）。
+             以前是每张图一次 RPC、每张传原图 base64 —— 17 张就是
+             17 次往返 + 25MB 字符串 + 210MB GPU 纹理。现在一次调用约 2MB。
+             画布上卡片只有 200 多像素宽，用原图纯属浪费，还会掉帧。
+             原图只在"双击看大图"时才拉（见 openZoom）。 */
+          try {
+            const d = await call(rpc, 'imageBatch', { pid })
+            if (!alive || !d?.ok) return
+            const add = {}
+            for (const [path, b64] of Object.entries(d.images || {})) {
+              add[path] = 'data:image/jpeg;base64,' + b64
+            }
+            if (alive && Object.keys(add).length) {
+              setSrcs((cur) => ({ ...cur, ...add }))
+            }
+          } catch { /* 拉不到就保持空白，下次刷新再试 */ }
+        })()
+        return () => { alive = false }
+      }, [nodes && nodes.length, pid])
+
+      const lastMouse = useRef({ x: 0, y: 0 })
+      const removeRef = useRef(null)
+
+      /* ══ 交互核心 ══
+         ┌ 左键拖空白 → 框选
+         ├ 中键拖 / 空格+左键拖 → 平移
+         ├ 拖节点 → 移动（智能参考线优先，其次网格吸附；按 Alt 关掉吸附）
+         └ 选中后拖右下角手柄 → 改大小
+      */
+
+      const GRID = 20                       // 网格吸附单位
+      const SNAP_DIST = 6                   // 参考线吸附阈值（屏幕像素）
+      const MIN_SIZE = 60
+
+      const nodesRef = useRef(null)
+      nodesRef.current = nodes
+
+      /* ---- 撤销 / 重做 ----
+         用 ref 存历史：setState 是异步的，靠 state 存历史会丢快照。
+         只在「一次操作结束」时压栈（松手 / 加删 / 换组 / 改大小）。 */
+      const undoStack = useRef([])
+      const redoStack = useRef([])
+      const [canUndo, setCanUndo] = useState(false)
+      const [canRedo, setCanRedo] = useState(false)
+
+      const snapOf = (ns) => (ns || []).map((n) => ({
+        id: n.id, assetId: n.assetId, path: n.path, kind: n.kind,
+        x: Math.round(n.x), y: Math.round(n.y),
+        w: Math.round(n.w), h: Math.round(n.h), stage: n.stage,
+      }))
+
+      /* 恢复快照。除了改位置/大小/分组，还能把「被删掉的节点」加回来 ——
+         所以撤销删除也能用（新节点会重新分配 id，但位置和分组还原）。 */
+      const restore = useCallback(async (s) => {
+        const cur = nodesRef.current || []
+        const curIds = new Set(cur.map((n) => n.id))
+        const targetIds = new Set(s.map((x) => x.id))
+        const missing = s.filter((x) => !curIds.has(x.id))
+        const extra = cur.filter((n) => !targetIds.has(n.id))
+
+        // 缺的 → 重新加回后端
+        const added = []
+        for (const m of missing) {
+          if (!m.assetId) continue
+          try {
+            const r = await call(rpc, 'projectAddNode',
+              { pid, asset_id: m.assetId, stage: m.stage })
+            if (r?.ok && r.node) {
+              added.push({
+                id: r.node.id, path: r.node.file, assetId: r.node.assetId,
+                kind: r.node.kind, stage: r.node.stage,
+                x: m.x, y: m.y, w: m.w, h: m.h,
+              })
+            }
+          } catch { /* 单张失败跳过 */ }
+        }
+
+        // 多出来的（撤销一次"加图"）→ 从后端移除
+        for (const x of extra) {
+          try { await call(rpc, 'projectRemoveNode', { pid, nodeId: x.id }) } catch {}
+        }
+
+        const base = cur.filter((n) => targetIds.has(n.id))
+        const merged = [...base.map((n) => {
+          const h = s.find((x) => x.id === n.id)
+          return h ? { ...n, x: h.x, y: h.y, w: h.w, h: h.h, stage: h.stage } : n
+        }), ...added]
+
+        // 新增的节点要同步位置到后端
+        if (added.length) {
+          const moves = merged.map((n) => ({
+            nodeId: n.id, x: Math.round(n.x), y: Math.round(n.y), stage: n.stage,
+          }))
+          try { await call(rpc, 'projectMove', { pid, moves }) } catch {}
+        }
+
+        setNodes(merged)
+        setSel([])
+        setDirty(true)
+      }, [rpc, pid])
+
+      const pushHistory = useCallback(() => {
+        const s = snapOf(nodesRef.current)
+        const last = undoStack.current[undoStack.current.length - 1]
+        if (last && JSON.stringify(last) === JSON.stringify(s)) return
+        undoStack.current.push(s)
+        if (undoStack.current.length > 80) undoStack.current.shift()
+        redoStack.current = []
+        setCanUndo(true)
+        setCanRedo(false)
+      }, [])
+
+      const undo = useCallback(async () => {
+        if (!undoStack.current.length) return
+        redoStack.current.push(snapOf(nodesRef.current))
+        await restore(undoStack.current.pop())
+        setCanUndo(undoStack.current.length > 0)
+        setCanRedo(true)
+      }, [restore])
+
+      const redo = useCallback(async () => {
+        if (!redoStack.current.length) return
+        undoStack.current.push(snapOf(nodesRef.current))
+        await restore(redoStack.current.pop())
+        setCanRedo(redoStack.current.length > 0)
+        setCanUndo(true)
+      }, [restore])
+
+      /* ---- 智能参考线 ---- */
+      /* 参考线不再走 state —— 拖动时由 paintGuides 直接改两条固定 div 的 style。
+         （曾经每帧 setGuides，等于每帧渲染整棵画布，是"开着参考线就卡"的元凶。）
+         这个 ref 只用来记住当前值，供别的逻辑查询。 */
+      const guidesRef = useRef([])
+
+      /* 算被拖动组的吸附偏移 + 参考线。
+         参考线优先于网格：对齐到别的图比对齐到网格更符合直觉。 */
+      const calcSnap = useCallback((moving, all, useGrid) => {
+        if (!moving.length) return { dx: 0, dy: 0, guides: [] }
+
+        const bx0 = Math.min(...moving.map((n) => n.x))
+        const bx1 = Math.max(...moving.map((n) => n.x + n.w))
+        const by0 = Math.min(...moving.map((n) => n.y))
+        const by1 = Math.max(...moving.map((n) => n.y + n.h))
+
+        const movingIds = new Set(moving.map((n) => n.id))
+        const others = all.filter((n) => !movingIds.has(n.id))
+
+        const thr = SNAP_DIST / (viewRef.current.z || 1)
+
+        const vLines = [], hLines = []
+        for (const o of others) {
+          vLines.push(o.x, o.x + o.w / 2, o.x + o.w)
+          hLines.push(o.y, o.y + o.h / 2, o.y + o.h)
+        }
+        const myV = [bx0, (bx0 + bx1) / 2, bx1]
+        const myH = [by0, (by0 + by1) / 2, by1]
+
+        let bestV = null, bestH = null
+        for (const m of myV) {
+          for (const t of vLines) {
+            const d = t - m
+            if (Math.abs(d) <= thr && (!bestV || Math.abs(d) < Math.abs(bestV.d))) {
+              bestV = { d, pos: t }
+            }
+          }
+        }
+        for (const m of myH) {
+          for (const t of hLines) {
+            const d = t - m
+            if (Math.abs(d) <= thr && (!bestH || Math.abs(d) < Math.abs(bestH.d))) {
+              bestH = { d, pos: t }
+            }
+          }
+        }
+
+        const gl = []
+        let dx = 0, dy = 0
+        if (bestV) { dx = bestV.d; gl.push({ v: true, pos: bestV.pos }) }
+        else if (useGrid) { dx = Math.round(bx0 / GRID) * GRID - bx0 }
+
+        if (bestH) { dy = bestH.d; gl.push({ v: false, pos: bestH.pos }) }
+        else if (useGrid) { dy = Math.round(by0 / GRID) * GRID - by0 }
+
+        return { dx, dy, guides: gl }
+      }, [])
+
+      /* ---- 框选 ---- */
+      const [box, setBox] = useState(null)        // 屏幕坐标 {x0,y0,x1,y1}
+      const boxSel = useRef(null)
+      const boxBase = useRef([])                  // 加选时保留的原有选择
+
+      /* ---- 空格 = 平移模式 ---- */
+      const spaceRef = useRef(false)
+      const [spaceMode, setSpaceMode] = useState(false)
+      useEffect(() => {
+        const dn = (e) => {
+          if (e.code === 'Space' && !e.repeat) {
+            // 空格在输入框里是打字，别抢
+            const t = e.target
+            if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return
+            spaceRef.current = true
+            setSpaceMode(true)
+          }
+        }
+        const up = (e) => {
+          if (e.code === 'Space') { spaceRef.current = false; setSpaceMode(false) }
+        }
+        window.addEventListener('keydown', dn)
+        window.addEventListener('keyup', up)
+        return () => {
+          window.removeEventListener('keydown', dn)
+          window.removeEventListener('keyup', up)
+        }
+      }, [])
+
+      /* ---- 改大小 ---- */
+      const resize = useRef(null)
+
+      const onDown = (e) => {
+        if (e.target.closest('.yc-node') || e.target.closest('.yc-foot')
+            || e.target.closest('.yc-menu') || e.target.closest('.yc-tip')
+            || e.target.closest('.yc-pick') || e.target.closest('.yc-add')) return
+        if (addOpen) setAddOpen(false)
+        hideMenu()
+
+        const el = canvasRef.current
+        const rect = el ? el.getBoundingClientRect() : { left: 0, top: 0 }
+
+        // 中键 或 空格+左键 → 平移
+        if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
+          e.preventDefault()
+          pan.current = { sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y }
+          return
+        }
+        if (e.button !== 0) return
+
+        // 左键拖空白 → 框选
+        const x = e.clientX - rect.left
+        const y = e.clientY - rect.top
+        const additive = e.shiftKey || e.ctrlKey || e.metaKey
+        boxBase.current = additive ? sel : []
+        boxSel.current = { sx: e.clientX, sy: e.clientY, ox: x, oy: y }
+        setBox({ x0: x, y0: y, x1: x, y1: y })
+        if (!additive) setSel([])
+      }
+
+      /* ---- 滚轮缩放（以光标为中心） ----
+         必须手动 addEventListener 并指定 {passive:false}。
+         React 的 onWheel 走的是被动监听器，里面调 preventDefault() 会报
+         "Unable to preventDefault inside passive event listener invocation"，
+         而且拦不住页面滚动 —— 缩放时整个面板跟着滚。 */
+      const canvasRef = useRef(null)
+      useEffect(() => {
+        const el = canvasRef.current
+        if (!el || typeof el.addEventListener !== 'function') return
+        const onWheel = (e) => {
+          e.preventDefault()
+
+          // 触控板的横向滑动（deltaX）不该缩放；deltaY 为 0 也一样
+          if (!e.deltaY) return
+
+          /* 滚轮落在能滚的东西上（提示词输入框、下拉框）就别缩放画布 ——
+             否则想翻提示词里的文字，画布跟着放大缩小。 */
+          const t = e.target
+          if (t && t.closest && t.closest('textarea, select, input')) return
+          // 正在拖东西的时候不缩放：手感会飘
+          if (drag.current || pan.current || resize.current) return
+
+          const rect = el.getBoundingClientRect()
+          const mx = e.clientX - rect.left, my = e.clientY - rect.top
+
+          /* 必须用函数式更新。
+             原来读 viewRef.current：它是 render 时写入的，快速连续滚动时
+             两次事件之间还没 render，读到的还是旧值 —— 基点算错，
+             画面就会一顿一顿地跳。 */
+          setView((v) => {
+            const bx = (mx - v.x) / v.z
+            const by = (my - v.y) / v.z
+            // 触控板一次能发上百个事件，按 deltaY 大小调整步长更跟手
+            const step = Math.min(1.6, Math.max(0.4, Math.abs(e.deltaY) / 100))
+            const k = e.deltaY > 0 ? 1 / (1 + 0.1 * step) : (1 + 0.1 * step)
+            const nz = Math.min(4, Math.max(0.08, v.z * k))
+            return { x: mx - bx * nz, y: my - by * nz, z: nz }
+          })
+        }
+        el.addEventListener('wheel', onWheel, { passive: false })
+        return () => el.removeEventListener('wheel', onWheel)
+      }, [])
+
+
+      useEffect(() => {
+        const track = (e) => { lastMouse.current = { x: e.clientX, y: e.clientY } }
+
+        /* ══ 拖动：直接改 DOM，不经过 React ══
+
+           为什么必须这样：哪怕只拖一张图，React 也要重新构建整棵画布的
+           虚拟树（几十个节点、连线、参考线）再 diff 一遍。一帧一次，
+           60 帧就是 60 遍 —— 这就是"拖一张也不流畅"的真因：
+           它是固定的每帧开销，跟拖几张无关。
+
+           现在：拖动过程中只写 DOM（节点 transform、连线 path），
+           松手时才 setNodes 提交一次，React 全程不参与。
+
+           安全性：松手时 setNodes 到**和 DOM 一致**的位置，
+           虚拟树与真实 DOM 重新对齐，之后正常渲染不会跳。
+           拖动中间若有别的 state 变化触发渲染，React 只会按旧 vdom
+           写没变的部分，不会把我们的 transform 覆盖回去。 */
+        const applyDrag = () => {
+          const d = drag.current
+          const pt = dragPoint.current
+          if (!d || !pt) return
+          const z = viewRef.current.z || 1
+          const rawDx = (pt.cx - d.sx) / z
+          const rawDy = (pt.cy - d.sy) / z
+
+          // 原始位置（吸附前）
+          const moving = []
+          for (const [id, s0] of Object.entries(d.starts)) {
+            const node = d.byId[id]
+            if (node) moving.push({ ...node, x: s0.x + rawDx, y: s0.y + rawDy })
+          }
+          if (!moving.length) return
+
+          // 关掉开关或按住 Alt 就不吸附
+          let dx = 0, dy = 0, gl = []
+          if (!pt.alt && snapRef.current) {
+            const r = calcSnap(moving, nodesRef.current || [], true)
+            dx = r.dx; dy = r.dy; gl = r.guides
+          }
+
+          // 最终位置，存进影子表（松手时据此提交）
+          const live = {}
+          for (const m of moving) live[m.id] = { x: m.x + dx, y: m.y + dy }
+          d.live = live
+
+          // ① 节点：只改 transform（不碰 left/top，不触发 layout）
+          for (const [id, p] of Object.entries(live)) {
+            const el = nodeEls.current[id]
+            if (el) el.style.transform = `translate3d(${p.x}px, ${p.y}px, 0)`
+          }
+
+          // ② 连线：涉及移动节点的线要重算，否则会留在原地像被拉长
+          const svg = svgRef.current
+          if (svg && linksRef.current.length) {
+            for (const e of linksRef.current) {
+              if (!live[e.from] && !live[e.to]) continue
+              const a = live[e.from] || d.byId[e.from]
+              const b = live[e.to] || d.byId[e.to]
+              if (!a || !b) continue
+              const path = svg.querySelector(`path[data-e="${e.id}"]`)
+              if (path) path.setAttribute('d', linkPath(a, b))
+            }
+          }
+
+          /* ③ 参考线：**也直接写 DOM**。
+
+             这一条是掉帧的最后一块拼图：参考线的位置在拖动中每帧都在变，
+             只要它走 state，就还是会每帧触发一次整树渲染 ——
+             用户实测"开着参考线就卡"，正是这个。
+
+             只有两条线（一竖一横），固定两个 div，改 left/top 比让 React
+             重建整棵画布便宜几个数量级。 */
+          paintGuides(gl)
+        }
+
+        const scheduleDrag = () => {
+          if (rafRef.current) return
+          const raf = globalThis.requestAnimationFrame
+          if (typeof raf !== 'function') { applyDrag(); return }
+          rafRef.current = raf(() => {
+            rafRef.current = 0
+            applyDrag()
+          })
+        }
+
+        /* 松手/取消时把最后一帧补上，并取消还没跑的那一帧 */
+        const flushDrag = () => {
+          const caf = globalThis.cancelAnimationFrame
+          if (rafRef.current) {
+            if (typeof caf === 'function') caf(rafRef.current)
+            rafRef.current = 0
+          }
+          applyDrag()
+        }
+        flushDragRef.current = flushDrag
+
+        /* 画/收参考线：只动两个 DOM，不惊动 React。
+           gl 里的 pos 是世界坐标，这里换算成屏幕坐标。 */
+        const paintGuides = (gl) => {
+          const vEl = guideEls.current.v
+          const hEl = guideEls.current.h
+          const v = viewRef.current
+          const z = v.z || 1
+          const gv = (gl || []).find((g) => g.v)
+          const gh = (gl || []).find((g) => !g.v)
+
+          if (vEl) {
+            if (gv && snapRef.current) {
+              vEl.style.display = 'block'
+              vEl.style.left = (gv.pos * z + v.x) + 'px'
+            } else {
+              vEl.style.display = 'none'
+            }
+          }
+          if (hEl) {
+            if (gh && snapRef.current) {
+              hEl.style.display = 'block'
+              hEl.style.top = (gh.pos * z + v.y) + 'px'
+            } else {
+              hEl.style.display = 'none'
+            }
+          }
+        }
+        paintGuidesRef.current = paintGuides
+
+        const move = (e) => {
+          const z = viewRef.current.z || 1
+
+          /* ---- 拉线 ---- */
+          if (linkRef.current) {
+            setLinkTo(worldOf(e.clientX, e.clientY))
+            return
+          }
+
+          /* ---- 平移 ---- */
+          if (pan.current) {
+            const p = pan.current
+            setView((v) => ({ ...v, x: p.ox + (e.clientX - p.sx),
+                                     y: p.oy + (e.clientY - p.sy) }))
+            return
+          }
+
+          /* ---- 框选 ---- */
+          if (boxSel.current) {
+            const b = boxSel.current
+            setBox({
+              x0: Math.min(b.ox, b.ox + (e.clientX - b.sx)),
+              y0: Math.min(b.oy, b.oy + (e.clientY - b.sy)),
+              x1: Math.max(b.ox, b.ox + (e.clientX - b.sx)),
+              y1: Math.max(b.oy, b.oy + (e.clientY - b.sy)),
+            })
+            return
+          }
+
+          /* ---- 改大小 ---- */
+          if (resize.current) {
+            const r = resize.current
+            const dx = (e.clientX - r.sx) / z
+            const dy = (e.clientY - r.sy) / z
+
+            setNodes((ns) => ns.map((n) => {
+              if (n.id !== r.id) return n
+
+              /* 分组不锁比例 —— 它是框，用户想拉多宽就多宽 */
+              if (r.free) {
+                let fw = Math.max(MIN_SIZE, r.w0 + dx)
+                let fh = Math.max(MIN_SIZE, r.h0 + dy)
+                if (!e.altKey) {
+                  fw = Math.round(fw / GRID) * GRID
+                  fh = Math.round(fh / GRID) * GRID
+                }
+                return { ...n, w: Math.round(fw * 10) / 10, h: Math.round(fh * 10) / 10 }
+              }
+
+              /* 锁原图比例：图片不能被拉变形。
+                 取"主导方向"：水平拖得多就按宽算，垂直拖得多就按高算，
+                 另一个维度按比例推出来。这样两个方向拖都跟手。 */
+              const asp = r.aspect || (r.w0 / r.h0) || 1
+              const horiz = Math.abs(dx) >= Math.abs(dy)
+
+              let w, hh
+              if (horiz) {
+                w = Math.max(MIN_SIZE, r.w0 + dx)
+                if (!e.altKey) w = Math.round(w / GRID) * GRID
+                hh = w / asp
+              } else {
+                hh = Math.max(MIN_SIZE, r.h0 + dy)
+                if (!e.altKey) hh = Math.round(hh / GRID) * GRID
+                w = hh * asp
+              }
+
+              // 保护：比例极端时也别小到看不见
+              if (w < MIN_SIZE) { w = MIN_SIZE; hh = w / asp }
+              if (hh < MIN_SIZE) { hh = MIN_SIZE; w = hh * asp }
+
+              return { ...n, w: Math.round(w * 10) / 10, h: Math.round(hh * 10) / 10 }
+            }))
+            return
+          }
+
+          /* ---- 拖节点 ---- */
+          if (drag.current) {
+            /* 鼠标事件可能上百 Hz（触摸板/高刷新率鼠标），而屏幕只刷 60~144 次。
+               每个事件都 setNodes 等于一帧里做几遍全量渲染 —— 这就是卡顿的来源。
+               所以这里只**记下最新坐标**，真正算位置放到下一帧做一次。 */
+            dragPoint.current = { cx: e.clientX, cy: e.clientY, alt: e.altKey }
+            scheduleDrag()
+          }
+        }
+
+        const up = () => {
+          /* 拉线结束 → 落在谁身上就连给谁 */
+          if (linkRef.current) {
+            dropLink(lastMouse.current.x, lastMouse.current.y)
+            return
+          }
+
+          /* 平移结束 */
+          if (pan.current) { pan.current = null; setDirty(true) }
+
+          /* 框选结束 → 选中框内节点 */
+          if (boxSel.current) {
+            const b = boxSel.current
+            boxSel.current = null
+            const bx0 = b.ox, by0 = b.oy
+            const bx1 = b.ox + (lastMouse.current.x - b.sx)
+            const by1 = b.oy + (lastMouse.current.y - b.sy)
+            const x0 = Math.min(bx0, bx1), x1 = Math.max(bx0, bx1)
+            const y0 = Math.min(by0, by1), y1 = Math.max(by0, by1)
+            const v = viewRef.current
+            const hit = (nodesRef.current || []).filter((n) => {
+              const sx = n.x * v.z + v.x
+              const sy = n.y * v.z + v.y
+              const sw = n.w * v.z
+              const sh = n.h * v.z
+              // 相交即选中（Figma 风格）
+              return sx < x1 && sx + sw > x0 && sy < y1 && sy + sh > y0
+            }).map((n) => n.id)
+            setSel([...new Set([...(boxBase.current || []), ...hit])])
+            setBox(null)
+          }
+
+          /* 改大小结束 */
+          if (resize.current) { resize.current = null; pushHistory(); setDirty(true) }
+
+          /* 拖节点结束 */
+          if (drag.current) {
+            // 先把最后一帧位移落地（rAF 里可能还有一帧没跑）
+            flushDragRef.current && flushDragRef.current()
+            const d = drag.current
+            drag.current = null
+            // 松手立刻收掉参考线（直接改 DOM，不用等 React）
+            paintGuidesRef.current && paintGuidesRef.current([])
+
+            /* 拖动期间没走 React（只改了 DOM），这里一次性提交位置。
+               不提交的话画布数据还是旧位置：刷新就回到原处、保存也存错。 */
+            if (d.live) {
+              const live = d.live
+              const committed = (nodesRef.current || []).map((n) => {
+                const p = live[n.id]
+                return p ? { ...n, x: p.x, y: p.y } : n
+              })
+              nodesRef.current = committed
+              setNodes(committed)
+            }
+
+            if (d.altCopy && d.ids.length === 1) {
+              /* Alt 拖 = 复制：拖走的是"原节点"，原地留一份副本 ——
+                 和 Photoshop 的 Alt 拖一致（拖出来的那份跟着鼠标，原位留原件）。
+                 后端 clone 默认把副本放在右下 60px，这里再把它挪回起点。 */
+              const id = d.ids[0]
+              const s = d.starts[id] || { x: 0, y: 0 }
+              const cur = (nodesRef.current || []).find((x) => x.id === id)
+              call(rpc, 'nodeClone', { pid, nodeId: id }).then(async (r) => {
+                if (r?.ok && r.node) {
+                  try {
+                    await call(rpc, 'projectMove', { pid, moves: [{
+                      nodeId: r.node.id,
+                      x: Math.round(s.x), y: Math.round(s.y),
+                      stage: (cur && cur.stage) || 'draft',
+                    }] })
+                  } catch { /* 位置没写回也能用 */ }
+                  setReloadKeyLocal((k) => k + 1)
+                  say('已复制一份')
+                } else if (r?.error) {
+                  say(r.error, true)
+                }
+              })
+            } else {
+              pushHistory()
+            }
+            setDirty(true)
+          }
+        }
+
+        window.addEventListener('mousemove', move)
+        window.addEventListener('mousemove', track)
+        window.addEventListener('mouseup', up)
+        return () => {
+          window.removeEventListener('mousemove', move)
+          window.removeEventListener('mousemove', track)
+          window.removeEventListener('mouseup', up)
+        }
+      }, [calcSnap, pushHistory, removeRef])
+
+      /* ══ 把选中的东西打成一个分组（Ctrl+G）══
+
+         包围盒 = 选中节点的整体范围 + 四周留白。留白不是随手给的：
+           · 上方多留一点，因为分组标题画在框外（top:-19px），否则会压到最上面那张图；
+           · 其余三边小一点，够看出边界就行，留太多会让分组显得空。
+
+         分组本身也在选中的集合里时要排除掉 —— 否则"分组套分组"。
+         现在不嵌套，所以选中里如果已经有分组，那几个分组不参与算包围盒，
+         但还是会被新框包住（几何上），先这样，嵌套等真需要再说。 */
+      const groupSelected = useCallback(async (ids) => {
+        const list = (nodesRef.current || [])
+          .filter((n) => (ids || []).includes(n.id))
+          .filter((n) => (n.type || 'asset') !== 'group')
+        if (!list.length) return
+
+        const box = unionBox(list)
+        if (!box) return
+
+        pushHistory()
+        try {
+          const r = await call(rpc, 'nodeAdd', {
+            pid, type: 'group',
+            x: Math.round(box.x), y: Math.round(box.y),
+            w: Math.round(box.w), h: Math.round(box.h),
+          })
+          if (!r?.ok) throw new Error(r?.error || '打组失败')
+          const n = r.node
+          setNodes((ns) => [...(ns || []), {
+            id: n.id, path: '', assetId: '', kind: n.kind, type: 'group',
+            label: '', stage: n.stage, x: n.x, y: n.y, w: n.w, h: n.h,
+            aspect: null, archive: null, name: n.name || '分组',
+            cfg: null, params: n.params || null,
+          }])
+          // 打完组把选择让给新分组，接着就能拖它
+          setSel([n.id])
+          say(`已把 ${list.length} 个打成一组`)
+        } catch (err) {
+          setErr('打组失败：' + String(err?.message || err))
+        }
+      }, [pid, rpc, pushHistory])
+
+      /* ---- 快捷键：撤销 / 重做 / 全选 / 删除 ---- */
+      useEffect(() => {
+        /* 记录"这一下鼠标是不是点在画布里"。用捕获阶段，先于任何 stopPropagation。 */
+        const onDocDown = (ev) => {
+          const el = canvasRef.current
+          const inside = !!(el && ev.target && el.contains(ev.target))
+          canvasHadPointer.current = inside
+        }
+        document.addEventListener('mousedown', onDocDown, true)
+
+        const onKey = (e) => {
+          const t = e.target
+
+          /* ══ 别人在打字时，一个键都不许拦 ══
+
+             这里曾经只判断 INPUT / TEXTAREA，结果 DSH 的对话输入框是
+             contenteditable —— 用户在对话框里按退格删字，
+             画布的 Delete 分支照样命中，**把刚导入的节点删掉了**。
+             丢用户的东西是不能接受的，所以判断要宽：
+               · 焦点在任何可编辑元素里 → 直接返回
+               · 事件落在可编辑容器内 → 直接返回
+               · 焦点在别的输入控件（select、button 不算，但 checkbox/radio 算输入区）
+             另外：只有"鼠标最后停在画布上"时才响应删除键，
+             否则用户在别处按 Delete 也可能误删。 */
+          const editHost = (el) => {
+            if (!el || typeof el !== 'object') return false
+            const tag = String(el.tagName || '').toUpperCase()
+            if (tag === 'INPUT' || tag === 'TEXTAREA') return true
+            if (el.isContentEditable === true) return true
+            if (typeof el.closest === 'function'
+              && el.closest('[contenteditable=""],[contenteditable="true"],'
+                + '[role="textbox"],[role="combobox"],[data-slate-editor]')) {
+              return true
+            }
+            return false
+          }
+          if (editHost(t)) return
+          const active = document.activeElement
+          if (editHost(active)) return
+          /* 画布没收过焦点时，不抢全局快捷键 —— 那些键属于宿主（比如对话）。 */
+          if (!canvasHadPointer.current) return
+
+          const mod = e.ctrlKey || e.metaKey
+          /* Ctrl+G = 把选中的打成一组。和 PS / Figma 的「编组」同一个键。 */
+          if (mod && e.code === 'KeyG') {
+            e.preventDefault()
+            if (sel.length) groupSelected(sel)
+            return
+          }
+          if (mod && e.code === 'KeyZ') {
+            e.preventDefault()
+            if (e.shiftKey) redo(); else undo()
+            return
+          }
+          if (mod && e.code === 'KeyY') { e.preventDefault(); redo(); return }
+          if (mod && e.code === 'KeyA') {
+            e.preventDefault()
+            setSel((nodesRef.current || []).map((n) => n.id))
+            return
+          }
+          if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) {
+            e.preventDefault()
+            removeRef.current && removeRef.current(sel)
+            return
+          }
+          if (e.key === 'Escape') {
+            if (menu) hideMenu()
+            else if (zoom) {
+              // 视频/音频用的是 blob: URL，关掉时要释放，否则内存一直挂着
+              if (zoom.objUrl) URL.revokeObjectURL(zoom.objUrl)
+              setZoom(null)
+            }
+            else if (sel.length) setSel([])
+            else if (onClose) onClose()
+          }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => {
+          window.removeEventListener('keydown', onKey)
+          document.removeEventListener('mousedown', onDocDown, true)
+        }
+      }, [menu, zoom, sel, onClose, undo, redo, groupSelected])
+
+
+      const startDrag = (e, n) => {
+        if (e.button !== 0) return
+        e.stopPropagation()
+
+        // shift / ctrl 点 = 加入或移出选择
+        let group
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+          group = sel.includes(n.id)
+            ? sel.filter((x) => x !== n.id)
+            : [...sel, n.id]
+          setSel(group)
+          if (!group.includes(n.id)) return   // 刚被取消，不拖
+        } else {
+          group = sel.includes(n.id) ? sel : [n.id]
+          setSel(group)
+        }
+
+        // 记录整组起点，拖动时整组一起动
+        const starts = {}
+        for (const node of nodes || []) {
+          if (group.includes(node.id)) starts[node.id] = { x: node.x, y: node.y }
+        }
+
+        /* 拖分组 = 连框里装的东西一起走。
+           它们不进 sel（选中态仍是那个分组），只是跟着位移。 */
+        const me = (nodes || []).find((x) => x.id === n.id)
+        if (me && (me.type || 'asset') === 'group') {
+          for (const kid of nodesInGroup(me, nodes || [])) {
+            if (!starts[kid.id]) starts[kid.id] = { x: kid.x, y: kid.y }
+          }
+        }
+
+        // Alt = 复制拖（PS 的习惯）：拖动照常，松手时原地留一份副本
+        /* byId：拖动中要用到 w/h 算吸附和连线，每次遍历 nodes 太慢，
+           开始时建一份映射。 */
+        const byId = {}
+        for (const node of nodes || []) byId[node.id] = node
+        drag.current = { ids: group, starts, byId, live: null,
+                         sx: e.clientX, sy: e.clientY,
+                         altCopy: !!e.altKey }
+        /* 起点同时写进 dragPoint：万一还没收到 mousemove 就松手，
+           flush 也有值可用，不会拿上一次拖动的残留坐标去算。 */
+        dragPoint.current = { cx: e.clientX, cy: e.clientY, alt: !!e.altKey }
+      }
+
+      /* ══ 连线 · 生图卡片 ══ */
+
+      /* 屏幕坐标 → 世界坐标（画布内位移 + 缩放都要还原） */
+      const worldOf = (clientX, clientY) => {
+        const el = canvasRef.current
+        const r = el ? el.getBoundingClientRect() : { left: 0, top: 0 }
+        const v = viewRef.current
+        return { x: (clientX - r.left - v.x) / v.z, y: (clientY - r.top - v.y) / v.z }
+      }
+
+      /* 屏幕坐标落在哪个节点上（后画的盖住先画的，所以倒序找） */
+      const hitNode = (clientX, clientY) => {
+        const p = worldOf(clientX, clientY)
+        const list = nodesRef.current || []
+        for (let i = list.length - 1; i >= 0; i--) {
+          const n = list[i]
+          if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) return n
+        }
+        return null
+      }
+
+      /* 从节点右侧拉一根线。松手落在哪个节点上就连到哪个。 */
+      const startLink = (e, n) => {
+        e.stopPropagation()
+        e.preventDefault()
+        linkRef.current = { from: n.id }
+        setLinkTo(worldOf(e.clientX, e.clientY))
+      }
+
+      const dropLink = async (clientX, clientY) => {
+        const src = linkRef.current
+        linkRef.current = null
+        setLinkTo(null)
+        if (!src) return
+        const target = hitNode(clientX, clientY)
+        if (!target || target.id === src.from) return
+        // 先本地画上，失败再回滚 —— 等一个来回再画线手感很差
+        const tmp = { id: 'tmp' + Date.now(), from: src.from, to: target.id }
+        setEdges((es) => [...es, tmp])
+        try {
+          const r = await call(rpc, 'edgeAdd', { pid, from: src.from, to: target.id })
+          if (r?.ok && r.edge) {
+            setEdges((es) => es.map((x) => (x.id === tmp.id ? r.edge : x)))
+          } else {
+            setEdges((es) => es.filter((x) => x.id !== tmp.id))
+            if (r?.error) setErr(r.error)
+          }
+        } catch (e) {
+          setEdges((es) => es.filter((x) => x.id !== tmp.id))
+          setErr('连线失败：' + String(e?.message || e))
+        }
+      }
+
+      const dropEdge = async (edge) => {
+        if (!edge || String(edge.id).startsWith('tmp')) return
+        setEdges((es) => es.filter((x) => x.id !== edge.id))
+        try { await call(rpc, 'edgeRemove', { pid, edgeId: edge.id }) } catch {}
+      }
+
+      /* 生图卡片改配置：本地立即生效，800ms 后写盘 */
+      const updateGen = (id, patch, persist = true) => {
+        setNodes((ns) => ns.map((n) => (n.id === id
+          ? { ...n, cfg: { ...(n.cfg || {}), ...patch } } : n)))
+        if (!persist) return
+        clearTimeout(genTimers.current[id])
+        genTimers.current[id] = setTimeout(async () => {
+          try { await call(rpc, 'genUpdate', { pid, nodeId: id, cfg: patch }) } catch {}
+        }, 800)
+      }
+
+      /* 跑一张。故意不并发：一次只跑一张，用户要一张一张看。 */
+      /* ══ 卡片上直接播放视频/音频 ══
+
+         以前要双击才弹大图预览。现在卡片上点一下就播，双击仍可开大图。
+
+         只在点了之后才取字节：一个项目里可能有几十个视频，
+         全部预取等于把几个 GB 搬进内存。
+
+         用 blob: URL 不用 data:（几十 MB 的 base64 在 state 里会被反复拷贝）。
+         blob 存在 ref 里，节点删掉/换片时释放。 */
+      const playMedia = async (n) => {
+        if (!n || !n.id || !n.path) return
+        if (mediaPlay[n.id] && mediaPlay[n.id].src) return    // 已经在播
+        setMediaPlay((m) => ({ ...m, [n.id]: { loading: true } }))
+        try {
+          const v = await call(rpc, 'media', { path: n.path })
+          if (!v?.ok || !v.dataBase64) throw new Error(v?.error || '读不到文件')
+          const bin = atob(v.dataBase64)
+          const buf = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+          const url = URL.createObjectURL(
+            new Blob([buf], { type: v.mediaType || 'application/octet-stream' }))
+          if (blobUrls.current[n.id]) {
+            try { URL.revokeObjectURL(blobUrls.current[n.id]) } catch { /* 忽略 */ }
+          }
+          blobUrls.current[n.id] = url
+          setMediaPlay((m) => ({ ...m, [n.id]: { src: url } }))
+        } catch (e) {
+          setMediaPlay((m) => ({ ...m, [n.id]: { err: String(e?.message || e) } }))
+        }
+      }
+
+      /* ══ 截视频首帧当封面 ══
+
+         为什么在前端截：浏览器为了播放已经解码过那一帧，画到 canvas 上就是现成的；
+         后端要抽帧得装 ffmpeg（不是必装件）。
+
+         截到的 jpg 交给后端存 thumbs/v_<stem>.jpg（只做一次），
+         下次打开项目由 imageBatch 一起带回来 —— 卡上直接就是画面，不用再解码。
+
+         为什么限制数量：一个项目几十个视频全截一遍等于把几百 MB 全下载。
+         只补前 6 个没封面的；其余的等你点播放时顺手截（那时字节已经在手里）。 */
+      const posterBusy = posterBusyRef.current
+      const capturePoster = async (n, knownUrl) => {
+        if (!n || !n.path || n.media !== 'video') return
+        if (posterBusy[n.id]) return
+        posterBusy[n.id] = true
+        let url = knownUrl || ''
+        let ownUrl = false
+        try {
+          if (!url) {
+            const v = await call(rpc, 'media', { path: n.path })
+            if (!v?.ok || !v.dataBase64) return
+            const bin = atob(v.dataBase64)
+            const buf = new Uint8Array(bin.length)
+            for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+            url = URL.createObjectURL(
+              new Blob([buf], { type: v.mediaType || 'video/mp4' }))
+            ownUrl = true
+          }
+
+          const jpg = await new Promise((resolve) => {
+            const el = document.createElement('video')
+            el.muted = true
+            el.playsInline = true
+            el.preload = 'auto'
+            el.src = url
+            let done = false
+            const finish = (val) => { if (!done) { done = true; resolve(val) } }
+            let grabbed = false
+            const grab = () => {
+              if (grabbed) return
+              grabbed = true
+              try {
+                const c = document.createElement('canvas')
+                c.width = el.videoWidth || 640
+                c.height = el.videoHeight || 360
+                const ctx = c.getContext('2d')
+                ctx.drawImage(el, 0, 0, c.width, c.height)
+                finish(c.toDataURL('image/jpeg', 0.82))
+              } catch { finish('') }
+            }
+            el.onloadeddata = () => {
+              // 0s 那一帧常是黑场，往后挪一点
+              try { el.currentTime = Math.min(0.1, (el.duration || 1) * 0.1) } catch { grab() }
+            }
+            el.onseeked = grab
+            el.onerror = () => finish('')
+            // 有些容器 seek 不触发：兜底直接抓第一帧
+            setTimeout(() => { if (!grabbed) grab() }, 2500)
+            setTimeout(() => finish(''), 8000)
+          })
+          if (!jpg) return
+          setSrcs((cur) => ({ ...cur, [n.path]: jpg }))
+          try {
+            await call(rpc, 'videoPoster', {
+              path: n.path, dataBase64: String(jpg).split(',')[1] || '',
+            })
+          } catch { /* 存不上也不影响这次显示 */ }
+        } finally {
+          if (ownUrl) { try { URL.revokeObjectURL(url) } catch { /* 忽略 */ } }
+          posterBusy[n.id] = false
+        }
+      }
+
+      /* 打开项目后补封面：**串行**做，最多 6 个。
+         串行是因为同时解码几个视频会跟画布抢解码器，反而卡。 */
+      useEffect(() => {
+        const list = (nodes || []).filter((n) => n.media === 'video'
+          && n.path && !srcs[n.path] && !posterBusyRef.current[n.id])
+        if (!list.length) return
+        let alive = true
+        ;(async () => {
+          for (const n of list.slice(0, 6)) {
+            if (!alive) return
+            await capturePoster(n)
+          }
+        })()
+        return () => { alive = false }
+      }, [nodes && nodes.length, reloadKey])
+
+      /* 拿到真实宽高后把卡片改成同比例。
+         视频容器头读不出尺寸时（webm 等），这里是唯一的纠正机会。 */
+      const fixMediaAspect = async (n, vw, vh) => {
+        if (!n || !vw || !vh) return
+        const asp = vw / vh
+        const cur = n.w / n.h
+        if (Math.abs(cur - asp) / asp < 0.02) return      // 已经对了，不打扰后端
+        const w = Math.round(n.w)
+        const h = Math.round(w / asp)
+        setNodes((ns) => (ns || []).map((x) => (x.id === n.id
+          ? { ...x, h, aspect: asp } : x)))
+        const el = nodeEls.current[n.id]
+        if (el) el.style.height = h + 'px'
+        try {
+          await call(rpc, 'projectMove', {
+            pid, moves: [{ nodeId: n.id, w, h, aspect: asp }],
+          })
+        } catch { /* 存不上也不影响当前显示 */ }
+      }
+
+      const runGen = async (n) => {
+        if (!n || !n.id) return
+        if (genBusy[n.id] && genBusy[n.id].indexOf('生成中') === 0) return
+        setGenBusy((b) => ({ ...b, [n.id]: '生成中…（等几十秒）' }))
+        try {
+          const r = await call(rpc, 'genRun', { pid, nodeId: n.id })
+          if (!r?.ok) {
+            setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(r?.error || '未知') }))
+            return
+          }
+          const k = (r.files || []).length
+          setGenBusy((b) => ({ ...b, [n.id]: `好了 · ${k} 张`
+            + (r.refs ? ` · 参考图 ${r.refs}` : ' · 无参考图')
+            + (r.mock ? ' · MOCK' : '') }))
+          setReloadKeyLocal((x) => x + 1)
+        } catch (e) {
+          setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(e?.message || e) }))
+        }
+      }
+
+      /* ══ 发请求前的预览 ══
+
+         为什么要有：按次计费，点下去就花钱；而"这次到底发什么"（参考图位次、
+         最终提示词、模型、参数）在点之前是看不见的。今天误花过一笔，就是
+         "不知道代价就发了"。
+
+         内容全部由后端算（genPrep 现在顺带回一份 preview）：参考图顺序和价格
+         都在后端，前端拼出来必然分叉。 */
+      const openPreview = async (n) => {
+        if (!n || !n.id) return
+        setPrev({ nodeId: n.id, loading: true, data: null, error: '' })
+        try {
+          const r = await call(rpc, 'genPrep', { pid, nodeId: n.id })
+          // genPrep 在"没连参考图"时回 ok:false + noRefs —— 那不是错误，能预览
+          if (r && (r.ok || r.noRefs) && r.preview) {
+            setPrev({ nodeId: n.id, loading: false, data: r.preview, error: '' })
+          } else {
+            setPrev({
+              nodeId: n.id, loading: false, data: null,
+              error: String((r && r.error) || '算不出这次要发什么'),
+            })
+          }
+        } catch (e) {
+          setPrev({ nodeId: n.id, loading: false, data: null,
+                    error: String(e?.message || e) })
+        }
+      }
+
+      /* 这一下大概多少钱：单价 × 张数。没价就如实说"未公开"，不估算。 */
+      const costText = (c, kind) => {
+        const ofKind = modelChoices.filter((o) => (o.kind || 'image') === kind)
+        const pick = c.model
+          ? modelChoices.find((o) => o.pid === (c.provider || '') && o.id === c.model)
+          : ofKind[0]
+        if (!pick || typeof pick.price !== 'number') return ''
+        const n = Math.max(1, Number(c.n) || 1)
+        const cur = pick.currency === 'CNY' ? '¥' : '$'
+        const per = Number(pick.price.toFixed(4))
+        const total = Number((pick.price * n).toFixed(4))
+        return n > 1
+          ? `≈ ${cur}${total}（${cur}${per} × ${n}${pick.priceFrom ? ' 起' : ''}）`
+          : `≈ ${cur}${per}${pick.priceFrom ? ' 起' : ''}`
+      }
+
+      /* ══ 批量导入本地图片 ══
+
+         为什么不靠拖拽：DSH 在 document 上装了全页拖放（显示"文件或图片拖动到
+         此处即可添加"那个遮罩）。画布再拦 drop，它的遮罩收不到结束事件，会永远
+         卡在屏幕上 —— ADR-0003 记过这次事故。
+         全屏画布也一样：它是 createPortal 到 document.body，仍在同一个 document 里，
+         所以"全屏也拖不进去"是同一个原因，不是全屏坏了。
+
+         改用文件选择器：完全绕开拖放事件，不和 DSH 抢任何东西，
+         多选、Ctrl+A 全选都行，全屏下同样可用。 */
+      const fileInputRef = useRef(null)
+
+      const importFiles = async (files, anchorWorld) => {
+        /* 不再只收图片：视频、音频、PSD 和其它文件也能当素材。
+           种类由后端按扩展名判定（src/store.py 的 MEDIA_BY_EXT），前端不重复一份表。 */
+        const ALLOWED = /\.(png|jpe?g|webp|gif|bmp|tiff?|avif|psd|mp4|webm|mov|mkv|avi|mp3|wav|ogg|flac|m4a|aac|pdf|zip|txt|md|json|docx|xlsx|pptx|ai|eps|blend|fbx|obj)$/i
+        const list = Array.from(files || [])
+          .filter((f) => (f.type || '').startsWith('image/')
+            || (f.type || '').startsWith('video/')
+            || (f.type || '').startsWith('audio/')
+            || ALLOWED.test(f.name || ''))
+        if (!list.length) { say('没有可导入的文件', true); return }
+
+        /* 按文件名自然排序：MJ 下载的 _0 _1 _2 … _10 必须保序。
+           普通字符串排序会把 _10 排到 _2 前面。 */
+        list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+
+        const start = anchorWorld
+          || worldOf(window.innerWidth / 2, window.innerHeight / 2)
+        const COLS = 4, GAP = 24, SIZE = 220
+        let ok = 0
+        let failed = 0
+
+        say(`导入中 0/${list.length}…`)
+        for (let i = 0; i < list.length; i++) {
+          try {
+            const dataUrl = await new Promise((res, rej) => {
+              const fr = new FileReader()
+              fr.onload = () => res(String(fr.result || ''))
+              fr.onerror = () => rej(new Error('读取失败'))
+              fr.readAsDataURL(list[i])
+            })
+            const r = await call(rpc, 'assetImport',
+              { name: list[i].name, dataBase64: dataUrl })
+            if (!r?.ok) { failed++; continue }
+
+            const x = start.x + (i % COLS) * (SIZE + GAP)
+            const y = start.y + Math.floor(i / COLS) * (SIZE + GAP)
+            const a = await call(rpc, 'projectAddNode', {
+              pid, asset_id: r.assetId,
+              x: Math.round(x), y: Math.round(y), stage: 'draft',
+            })
+            if (a?.ok) ok++
+            else failed++
+          } catch { failed++ }
+          if (i % 3 === 2) say(`导入中 ${i + 1}/${list.length}…`)
+        }
+        setReloadKeyLocal((k) => k + 1)
+        say(failed ? `导入完成：成功 ${ok}，失败 ${failed}` : `已导入 ${ok} 张`,
+            failed > 0)
+      }
+
+      /* ══ 把外部图片拉进画布（粘进来 / 单张）══
+
+         为什么要先落盘：拖进来的 File、粘贴的截图，本身只活在浏览器内存里，
+         刷新就没了。所以要存成和生成图一样的素材（assets/library 里
+         一张图 + 一个同名档案件），画布引用的是素材 id，不是内存里的 blob。
+
+         粘 → 只有剪贴板里真的是图片才接管；粘文字照常给对话框 */
+      const importFile = async (file, world) => {
+        if (!file) return
+        if (!/^image\//.test(file.type || '')) {
+          say('只能放图片进来（' + (file.type || '未知类型') + '）', true)
+          return
+        }
+        say('正在导入…')
+        try {
+          /* 用 FileReader 而不是自己 for 循环拼 base64。
+             自己拼是同步的：一张 5MB 的图会把主线程卡住好几百毫秒，
+             表现就是"粘一下整个界面顿住"。FileReader 是浏览器原生异步。 */
+          const dataUrl = await new Promise((res, rej) => {
+            const fr = new FileReader()
+            fr.onload = () => res(String(fr.result || ''))
+            fr.onerror = () => rej(new Error('读取文件失败'))
+            fr.readAsDataURL(file)
+          })
+          if (!dataUrl) throw new Error('读不出图片内容')
+
+          const r = await call(rpc, 'assetImport', {
+            name: file.name || ('粘贴的图-' + Date.now() + '.png'),
+            dataBase64: dataUrl,
+          })
+          if (!r?.ok) { say(r?.error || '导入失败', true); return }
+
+          const pos = world || worldOf(window.innerWidth / 2, window.innerHeight / 2)
+          const a = await call(rpc, 'projectAddNode', {
+            pid, asset_id: r.assetId,
+            x: Math.round(pos.x - 110), y: Math.round(pos.y - 110),
+            stage: 'draft',
+          })
+          if (!a?.ok) { say(a?.error || '放进画布失败', true); return }
+          setReloadKeyLocal((k) => k + 1)
+          say(r.reused
+            ? '这张库里已有，直接复用（没多占空间）'
+            : '已放进画布 · ' + (r.size || ''))
+        } catch (e) {
+          say('导入失败：' + String(e?.message || e), true)
+        }
+      }
+
+      /* 粘贴：只在鼠标位于画布内、且剪贴板里确实是图片时才接管。
+         必须用 capture 阶段 —— 对话框的粘贴监听跑在后面，不抢先就被它吃了。 */
+      useEffect(() => {
+        if (!pid) return
+        const onPaste = (e) => {
+          const cd = e.clipboardData
+          if (!cd) return
+
+          let file = null
+          for (const f of cd.files || []) {
+            if ((f.type || '').indexOf('image/') === 0) { file = f; break }
+          }
+          if (!file) {
+            for (const it of cd.items || []) {
+              if (it.kind === 'file' && (it.type || '').indexOf('image/') === 0) {
+                file = it.getAsFile()
+                if (file) break
+              }
+            }
+          }
+          if (!file) return          // 纯文字 → 放行，交给对话框
+
+          const el = canvasRef.current
+          if (!el) return
+          const rect = el.getBoundingClientRect()
+          const m = lastMouse.current
+          const mx = m && m.x ? m.x : rect.left + rect.width / 2
+          const my = m && m.y ? m.y : rect.top + rect.height / 2
+          const inside = mx >= rect.left && mx <= rect.right
+            && my >= rect.top && my <= rect.bottom
+          if (!inside) return        // 鼠标不在画布上 → 还是交给对话框
+
+          e.preventDefault()
+          e.stopPropagation()
+          importFile(file, worldOf(mx, my))
+        }
+        document.addEventListener('paste', onPaste, true)
+        return () => document.removeEventListener('paste', onPaste, true)
+      }, [pid])
+
+      /* ══ 发到对话框 ══
+      
+         用户要的是「点一下就出现在对话框附件栏」，不是拖拽 —— 拖拽和移动图片
+         抢同一个手势，误触代价太高。
+         
+         走 DSH 自己的通道，不自己造轮子：
+           ① 页面里有 file input 就直接塞给它（最标准，DSH 的附件读取器走这个）
+           ② 没有就模拟一次 drop —— DSH 在 document 上装了拖放监听，
+              构造 DataTransfer + File 派发 drop，它会当成用户拖进来处理
+         两条都用真实的 File 对象，所以上传、缩略图、进度都是 DSH 自己的。 */
+      const sendToChat = async (n) => {
+        const src = srcs[n.path]
+        if (!src) { say('这张图还没加载出来', true); return }
+        setGenBusy((b) => ({ ...b, [n.id]: '发送中…' }))
+        try {
+          const m = /^data:([^;]+);base64,(.*)$/.exec(src)
+          if (!m) throw new Error('图片格式看不懂')
+          const bin = atob(m[2])
+          const buf = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+          const fname = (n.name || n.label || 'youhui') + '.png'
+          const file = new File([buf], fname, { type: m[1] || 'image/png' })
+
+          /* ① 走 DSH 自己的文件输入。
+             已核实：聊天输入框里有个隐藏的 <input type=file multiple accept="image/*">，
+             onChange 会把 File 变成草稿附件（草稿栏里那个缩略图）。
+             挑"多个 + 收图片 + 没禁用"的那个 —— 页面上不止一个 file input。 */
+          /* 必须排除画布自己的导入框（它是 multiple + accept=image/*，
+             条件完全一样，不排除就会被错认，变成"发到自己的导入框里"）。 */
+          const all = Array.from(document.querySelectorAll('input[type="file"]'))
+            .filter((el) => !el.hasAttribute('data-youhui'))
+          const byImage = all.find((el) => !el.disabled && el.multiple
+            && String(el.accept || '').indexOf('image') >= 0)
+          const byMultiple = all.find((el) => !el.disabled && el.multiple)
+          const input = byImage || byMultiple
+
+          if (input) {
+            const dt = new DataTransfer()
+            dt.items.add(file)
+            input.files = dt.files
+            input.dispatchEvent(new Event('change', { bubbles: true }))
+            // DSH 处理完会清空 value —— 拿它当"确实收到了"的凭据
+            const handled = input.value === ''
+            say(handled
+              ? '已放进对话框附件栏，可以按发送了'
+              : '已交给对话框，但没收到确认（没反应就再点一次）',
+              !handled)
+            return
+          }
+
+          // 输入框现在不收附件（agent 正在跑，或会话不可用）
+          if (all.length) {
+            say('对话框现在不接收附件（等这一轮回复结束再发）', true)
+            return
+          }
+
+          // ② 模拟 drop
+          const ta = document.querySelector('textarea')
+          const target = (ta && (ta.closest('form') || ta.parentElement)) || document.body
+          const dt = new DataTransfer()
+          dt.items.add(file)
+          for (const type of ['dragenter', 'dragover', 'drop']) {
+            target.dispatchEvent(new DragEvent(type, {
+              dataTransfer: dt, bubbles: true, cancelable: true,
+            }))
+          }
+          say('已放到对话框，可以直接发送')
+        } catch (e) {
+          say('发送失败：' + String(e?.message || e), true)
+        } finally {
+          setGenBusy((b) => {
+            const c = { ...b }
+            delete c[n.id]
+            return c
+          })
+        }
+      }
+
+      /* 复制节点。卡片 = 连参考图一起复制 —— 这就是「再生成一版」的正确姿势：
+         复制出来只改提示词，上一版原封不动留在画布上。 */
+      const cloneNodeAt = async (n) => {
+        hideMenu()
+        if (!n || !n.id) return
+        try {
+          const r = await call(rpc, 'nodeClone', { pid, nodeId: n.id })
+          if (!r?.ok) { setErr(r?.error || '复制失败'); return }
+          setReloadKeyLocal((k) => k + 1)
+        } catch (e) { setErr('复制失败：' + String(e?.message || e)) }
+      }
+
+      const addGenCard = async (at) => {        pushHistory()
+        try {
+          const r = await call(rpc, 'genAdd', {
+            pid,
+            // 双击的位置就是新卡片的落点；没给就让后端找空位
+            ...(at ? { x: Math.round(at.x), y: Math.round(at.y) } : {}),
+          })
+          if (!r?.ok) throw new Error(r?.error || '加不进去')
+          const n = r.node
+          setNodes((ns) => [...(ns || []), {
+            id: n.id, path: '', assetId: '', kind: n.kind,
+            type: 'gen',
+            label: '生图', stage: n.stage, x: n.x, y: n.y, w: n.w, h: n.h,
+            aspect: null, archive: null, name: n.name || '', cfg: n.cfg || {},
+            params: null,
+          }])
+        } catch (e) { setErr('加生图卡片失败：' + String(e?.message || e)) }
+      }
+
+      /* ---- 加节点菜单 ----
+         入口只有一个：**双击画布空白处**，菜单出现在鼠标位置，
+         新节点也落在那个位置 —— 比从底栏按钮加再拖到目标位置少一步。
+
+         底栏不放这个按钮：底栏是"对整张画布的操作"（缩放/适应/保存），
+         加节点是"在这一处放一个东西"，位置本身就是参数，归鼠标归。
+
+         代价：双击空白原来的"适应画面"没了。底栏仍有「适应」按钮，
+         这个功能不丢，只是不再占那个手势。 */
+      const openAddAt = async (clientX, clientY) => {
+        const el = canvasRef.current
+        const rb = el && el.closest ? el.closest('.yc-root').getBoundingClientRect()
+          : (el ? el.getBoundingClientRect() : { left: 0, top: 0 })
+        // 菜单尺寸是估的（宽度固定、高度随项数）；只要别贴着边缘翻出去就行
+        const MW = 150, MH = 120
+        const x = Math.min(Math.max(6, clientX - rb.left + 4), Math.max(6, rb.width - MW))
+        const y = Math.min(Math.max(6, clientY - rb.top + 4), Math.max(6, rb.height - MH))
+        setAddPos({ x, y })
+        setAddWorld(worldOf(clientX, clientY))
+        setAddOpen(true)
+        if (nodeTypes) return
+        try {
+          const r = await call(rpc, 'nodeTypes', {})
+          if (r?.ok) setNodeTypes(r.types || [])
+        } catch { /* 读不到就只留生图卡片，不弹错 */ }
+      }
+
+      const addNode = async (type, params) => {
+        setAddOpen(false)
+        pushHistory()
+        try {
+          const r = await call(rpc, 'nodeAdd', {
+            pid, type, params: params || {},
+            ...(addWorld ? { x: Math.round(addWorld.x), y: Math.round(addWorld.y) } : {}),
+          })
+          if (!r?.ok) throw new Error(r?.error || '加不进去')
+          const n = r.node
+          setNodes((ns) => [...(ns || []), {
+            id: n.id, path: '', assetId: n.assetId || '', kind: n.kind,
+            type: n.type, label: '', stage: n.stage,
+            x: n.x, y: n.y, w: n.w, h: n.h,
+            aspect: null, archive: n.archive || null,
+            name: n.name || '', cfg: n.cfg || null, params: n.params || null,
+          }])
+        } catch (e) { setErr('加节点失败：' + String(e?.message || e)) }
+      }
+
+      /* 工作台改参数：本地立即生效，800ms 后写盘（和生图卡片同一套节奏） */
+      const updateWb = (id, patch) => {
+        setNodes((ns) => ns.map((n) => (n.id === id
+          ? { ...n, params: { ...(n.params || {}), ...patch } } : n)))
+        clearTimeout(genTimers.current[id])
+        genTimers.current[id] = setTimeout(async () => {
+          try { await call(rpc, 'nodeParams', { pid, nodeId: id, params: patch }) } catch {}
+        }, 800)
+      }
+
+      /* 跑一个工作台。拆图是纯几何、不花钱 —— 不需要 MOCK，也不会扣费。 */
+      const runWorkbench = async (n) => {
+        if (!n || !n.id) return
+        if (genBusy[n.id] && genBusy[n.id].indexOf('运行中') === 0) return
+        setGenBusy((b) => ({ ...b, [n.id]: '运行中…' }))
+        try {
+          const r = await call(rpc, 'workbenchRun', { pid, nodeId: n.id })
+          if (!r?.ok) {
+            setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(r?.error || '未知') }))
+            return
+          }
+          setGenBusy((b) => ({ ...b, [n.id]: `好了 · 拆出 ${r.count} 张` }))
+          setReloadKeyLocal((k) => k + 1)
+        } catch (e) {
+          setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(e?.message || e) }))
+        }
+      }
+
+      /* ---- 保存 ---- */
+      const save = useCallback(async () => {
+        if (!nodes || !pid) return
+        const moves = nodes.map((n) => ({
+          nodeId: n.id,
+          x: Math.round(n.x),
+          y: Math.round(n.y),
+          stage: n.stage,
+        }))
+        /* 用 viewRef 而不是闭包里的 view。
+           闭包里的 view 是 save 被创建那一刻的值 —— 拖完 800ms 才保存，
+           这期间用户滚了滚轮，存进去的就是**旧视角**；下次重载把它读回来，
+           画面"跳回"到 800ms 前。这是跳动最隐蔽的一个来源。 */
+        const vv = viewRef.current
+        const v = { x: Math.round(vv.x), y: Math.round(vv.y),
+                    z: Number(vv.z.toFixed(3)) }
+        try {
+          const r = await call(rpc, 'projectMove', { pid, moves, view: v })
+          if (!r?.ok) throw new Error(r?.error || '保存失败')
+          setDirty(false)
+          quietUntil.current = Date.now() + 2500   // 这 2.5 秒内别重载
+        } catch (e) { setErr('保存失败：' + String(e?.message || e)) }
+      }, [nodes, pid])
+
+      // 拖完 800ms 自动存
+      useEffect(() => {
+        if (!pickerOpen || pickerAssets) return
+        let alive = true
+        ;(async () => {
+          try {
+            const d = await call(rpc, 'assets', { limit: 200 })
+            if (alive) setPickerAssets(d?.assets || [])
+          } catch (e) { if (alive) setErr(String(e?.message || e)) }
+        })()
+        return () => { alive = false }
+      }, [pickerOpen, pickerAssets])
+
+      useEffect(() => {
+        if (!dirty) return
+        const t = setTimeout(() => save(), 800)
+        return () => clearTimeout(t)
+      }, [dirty, save])
+
+      const hideMenu = () => setMenu(null)
+
+      const showMenu = (e, n) => {
+        e.preventDefault(); e.stopPropagation()
+        setMenu({ x: e.clientX, y: e.clientY, node: n })
+      }
+
+      /* 卡片改名。名字存在 archive.dest.note 之外的地方不合适 ——
+         它是「这张图叫什么」，属于用户标注，放 archive.name 新开一个顶层字段。
+         走 archiveUpdate 的 birth.preset？不行，那是生成信息。
+         这里直接用 projectUpdateName（studio.py 新增）。 */
+      const [editing, setEditing] = useState(null)   // 正在编辑名字的 nodeId
+      const renameNode = async (id, name) => {
+        const v = String(name || '').trim().slice(0, 60)
+        setEditing(null)
+        const cur = (nodes || []).find((x) => x.id === id)
+        if (!cur || (cur.name || '') === v) return
+        setNodes((ns) => ns.map((n) => n.id === id ? { ...n, name: v } : n))
+        try {
+          await call(rpc, 'projectRename', { pid, nodeId: id, name: v })
+        } catch (e) { setErr('改名失败：' + String(e?.message || e)) }
+      }
+
+      /* 改判定状态。批量：选中多个就一起改。 */
+      const setJudge = async (ids, state, why) => {
+        hideMenu()
+        if (!ids.length) return
+        try {
+          for (const id of ids) {
+            await call(rpc, 'archiveUpdate', {
+              pid, nodeId: id,
+              patch: { judge: { state, why: why || '' } },
+            })
+          }
+          setNodes((ns) => ns.map((n) => ids.includes(n.id) ? {
+            ...n,
+            archive: {
+              ...(n.archive || {}),
+              judge: { ...((n.archive || {}).judge || {}), state, why: why || '' },
+            },
+          } : n))
+        } catch (e) { setErr('改判定失败：' + String(e?.message || e)) }
+      }
+
+      /* 拉最新档案（右键"看档案"时用，避免显示旧数据） */
+      const [detail, setDetail] = useState(null)   // {node, loading}
+      const openArchive = async (n) => {
+        hideMenu()
+        setDetail({ node: n, loading: true })
+        try {
+          const r = await call(rpc, 'projectOpen', { pid })
+          const fresh = (r?.project?.nodes || []).find((x) => x.id === n.id)
+          setDetail({ node: fresh || n, loading: false })
+        } catch (e) {
+          setDetail({ node: n, loading: false, err: String(e?.message || e) })
+        }
+      }
+
+      const setStage = (n, stage) => {
+        pushHistory()
+        setNodes((ns) => ns.map(x => x.id === n.id ? { ...x, stage } : x))
+        setDirty(true)
+        hideMenu()
+      }
+
+      /* 从画布移除（只出项目，素材图不删）
+         注意：删除是不可撤销的 —— 节点已经从项目 JSON 里删掉了，
+         撤销栈只记位置/大小/分组，恢复不了已删的节点。
+         所以这里不压历史（否则用户按 Ctrl+Z 会以为能救回来）。 */
+      const removeNodes = async (ids) => {
+        hideMenu()
+        if (!ids.length) return
+        pushHistory()          // 可以撤销：restore() 用 assetId 把节点加回来
+        try {
+          for (const id of ids) await call(rpc, 'projectRemoveNode', { pid, nodeId: id })
+          setNodes((ns) => ns.filter((n) => !ids.includes(n.id)))
+          setSel([])
+        } catch (e) { setErr('移除失败：' + String(e?.message || e)) }
+      }
+
+      // removeNodes 定义在后面，keydown 里通过 ref 调
+      removeRef.current = removeNodes
+
+      /* 从素材库加进来 */
+      const addAsset = async (a) => {
+        pushHistory()
+        try {
+          const r = await call(rpc, 'projectAddNode',
+            { pid, asset_id: a.id, stage: 'draft' })
+          if (!r?.ok) throw new Error(r?.error || '加不进去')
+          const n = r.node
+          setNodes((ns) => [...(ns || []), {
+            id: n.id, path: n.file, assetId: n.assetId, kind: n.kind,
+            label: String(n.assetId || '').split('/').pop(),
+            stage: n.stage, x: n.x, y: n.y, w: n.w, h: n.h,
+            aspect: n.aspect || null,
+            archive: n.archive || null,
+            name: n.name || '',
+          }])
+          setPickerOpen(false)
+        } catch (e) { setErr('添加失败：' + String(e?.message || e)) }
+      }
+
+      const fit = (useNodes, useHidden) => {
+        /* 两个参数只有在"载入后自动适配"那条路上才会给（fitRef.current(list, hidden)）。
+           从按钮直接 `onClick: fit` 调用时，React 会把事件对象当第一个参数塞进来 ——
+           `event || nodes` 得到的是事件，接着 list.filter 抛 TypeError，
+           表现就是**点了「适应」毫无反应**（错误被 ErrorBoundary 吞掉）。
+           所以这里只认数组，其余一律回退到当前 state。 */
+        const list = Array.isArray(useNodes) ? useNodes : (nodes || [])
+        const hid = Array.isArray(useHidden) ? useHidden : hidden
+        /* 可用区域按**画布容器**算，不是窗口：
+           内嵌模式下画布只是右侧栏的一小块（约 400px 宽），
+           用 window.innerWidth 算出来的位移会把内容推到画布外面 ——
+           又一种"点了没反应"。全屏模式下容器就是整个窗口，两者一致。 */
+        const el = canvasRef.current
+        const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null
+        setView(computeFit(list, hid, {
+          width: (rect && rect.width) || window.innerWidth,
+          height: (rect && rect.height) || window.innerHeight,
+        }))
+      }
+
+      fitRef.current = fit
+
+      const toggleStage = (id) => {
+        setHidden((h) => h.includes(id) ? h.filter(x => x !== id) : [...h, id])
+        setDirty(true)
+      }
+
+      useEffect(() => {
+        const onKey = (e) => {
+          if (e.key !== 'Escape') return
+          if (menu) hideMenu()
+          else if (zoom) {
+            if (zoom.objUrl) URL.revokeObjectURL(zoom.objUrl)
+            setZoom(null)
+          }
+          else if (onClose) onClose()   // 内嵌模式没有关闭动作
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [menu, zoom, onClose])
+
+      const vis = (nodes || []).filter(n => !hidden.includes(n.stage))
+      const byId = {}
+      ;(nodes || []).forEach(n => { byId[n.id] = n })
+      const countBy = {}
+      ;(nodes || []).forEach(n => { countBy[n.stage] = (countBy[n.stage] || 0) + 1 })
+
+      /* 一条连线的样子：从 a 的右边出去，进 b 的左边。
+         dx 取水平距离的一半（最少 40），近的时候也能看出弯，远的时候不抖。 */
+      const linkPath = (a, b) => {
+        const x1 = a.x + a.w, y1 = a.y + a.h / 2
+        const x2 = b.x, y2 = b.y + b.h / 2
+        const dx = Math.max(40, Math.abs(x2 - x1) * 0.45)
+        return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+      }
+
+      /* 生图卡片的内容：标题 / 提示词 / 参数 / 生成按钮 / 状态 */
+      const renderGen = (n) => {
+        const c = n.cfg || {}
+        /* 这张卡片这次要出什么。**是数据不是类型**（ADR-0009）：
+           同一张「生图卡片」，kind 一改就变成视频卡 / 音频卡 ——
+           不新增节点类型，画布只多一排小标签。 */
+        const kind = c.kind || 'image'
+        const refs = (edges || []).filter(e => e.to === n.id).length
+        const st = genBusy[n.id] || ''
+        const busy = st.indexOf('生成中') === 0
+        /* 卡片上那只模型是不是**别的类型**的（老卡片从图片切过来、或改过分类）。
+           是的话：标题里不冒它的名字、下拉里也不列它 —— 只给一个「类型不符」让人一键清掉。 */
+        const curEntry = c.model
+          ? modelChoices.find((o) => o.pid === (c.provider || '') && o.id === c.model)
+          : null
+        const wrongKind = !!(curEntry && (curEntry.kind || 'image') !== kind)
+        return h('div', { className: 'yc-gen' },
+          h('div', { className: 'hd', style: { cursor: 'move' } },
+            h('b', null, GEN_KIND_LABEL[kind] || '生图'),
+            h('span', { title: wrongKind ? '卡片上原来是 ' + c.model + '，不属于这一类' : '' },
+              wrongKind ? '类型不符' : (c.model || '跟随设置')),
+            h('span', { className: 'sp' }),
+            h('span', { title: '连进来的参考图张数' }, refs + ' 参考')),
+          // 类型：图片 / 视频 / 音频。改它会换掉下面能选的模型和参数。
+          h('div', {
+            className: 'tabs',
+            style: {
+              display: 'flex', gap: 3, padding: '4px 6px 0',
+              flex: '0 0 auto',
+            },
+            onMouseDown: (e) => e.stopPropagation(),
+          }, GEN_KINDS.map(([k, label]) => h('div', {
+            key: k,
+            title: '这次要出' + label,
+            onClick: (e) => {
+              e.stopPropagation()
+              if (k === kind) return
+              // 换类型时把不相关的参数清掉，免得"视频卡带着 2K 分辨率"这种脏数据。
+              // **模型也要清**：图片模型留在视频卡上，下拉里就会冒出一只
+              // 「图片模型」——用户看到的第一反应是"这里不该有它"。
+              updateGen(n.id, {
+                kind: k,
+                model: '',
+                provider: '',
+                resolution: k === 'video' ? '720p' : (k === 'image' ? '2K' : ''),
+                size: k === 'video' ? 'adaptive' : (k === 'image' ? (c.size || 'auto') : ''),
+              })
+            },
+            style: {
+              padding: '2px 8px', borderRadius: 9, fontSize: 10, cursor: 'pointer',
+              background: k === kind ? 'rgba(77,159,255,.22)' : 'rgba(255,255,255,.05)',
+              color: k === kind ? '#9cc8ff' : '#8b9199',
+              fontWeight: k === kind ? 600 : 400,
+            },
+          }, label))),
+          h('textarea', {
+            value: c.prompt || '',
+            placeholder: '写提示词。\n左边连进来的图会当参考图一起发。',
+            spellCheck: false,
+            onMouseDown: (e) => e.stopPropagation(),
+            onChange: (e) => updateGen(n.id, { prompt: e.target.value }),
+          }),
+          /* 发请求前的一行：看一眼 + 这一下多少钱。
+             钱放在这里而不是"生成"按钮上，是因为按钮太窄；而且按次计费的东西，
+             代价应该和参数在同一行被读到。 */
+          h('div', {
+            style: {
+              display: 'flex', alignItems: 'center', gap: 6, padding: '0 6px 4px',
+              flex: '0 0 auto', fontSize: 9.5,
+            },
+            onMouseDown: (e) => e.stopPropagation(),
+          },
+            h('button', {
+              title: '发请求前看一眼：参考图位次 / 最终提示词 / 参数 / 这次大概花多少',
+              onMouseDown: (e) => e.stopPropagation(),
+              onClick: (e) => { e.stopPropagation(); openPreview(n) },
+              style: {
+                font: 'inherit', fontSize: 9.5, padding: '1px 7px', borderRadius: 8,
+                cursor: 'pointer', flex: '0 0 auto',
+                background: 'rgba(77,159,255,.14)', color: '#9cc8ff',
+                border: '1px solid rgba(77,159,255,.4)',
+              },
+            }, '预览'),
+            h('span', {
+              title: costText(c, kind)
+                ? '按站内价目估的（按次计费），实际以账单为准'
+                : '这家没公开这只模型的单价 —— 不是 0，是不知道',
+              style: {
+                color: costText(c, kind) ? '#8b9199' : '#5c626b',
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              },
+            }, costText(c, kind) || '单价未公开')),
+          h('div', { className: 'ft', onMouseDown: (e) => e.stopPropagation() },
+            // 模型：只列设置页勾选过的、**这一类**的模型。
+            // 「跟随设置」= 用当前供应商的默认模型 —— 老行为，一个字段都不改。
+            (() => {
+              const ofKind = modelChoices.filter((o) => (o.kind || 'image') === kind)
+              if (!ofKind.length) {
+                return h('span', {
+                  style: { fontSize: 10, color: '#c98a2e' },
+                  title: '去设置 → 生图供应商 → 拉取模型，把这类模型勾上',
+                }, '没勾选' + (GEN_KIND_LABEL[kind] || '') + '模型')
+              }
+              const curPid = c.provider || ''
+              const cur = c.model ? curPid + '|' + c.model : ''
+              const known = ofKind.some((o) => o.pid === curPid && o.id === c.model)
+              // 同类、但已经被取消勾选了：仍然如实显示（否则像没选过，那是骗人）
+              // 跨类型的那只由外层 wrongKind 处理，**不进这个下拉**。
+              const extra = (cur && !known && !wrongKind)
+                ? [h('option', { key: cur, value: cur }, c.model + '（已不在勾选里）')]
+                : []
+              const pick = h('select', {
+                key: 'm',
+                // 类型不符时**显示「跟随设置」**，不让那只错类的模型出现在下拉里
+                value: wrongKind ? '' : cur,
+                title: '模型（只列设置里勾选的' + (GEN_KIND_LABEL[kind] || '') + '模型）',
+                onMouseDown: (e) => e.stopPropagation(),
+                onChange: (e) => {
+                  const v = e.target.value
+                  if (!v) { updateGen(n.id, { model: '', provider: '' }); return }
+                  const k = v.split('|')
+                  // 模型名里可能带 | —— 只把第一段当供应商
+                  updateGen(n.id, { provider: k[0], model: k.slice(1).join('|') })
+                },
+              }, [h('option', { key: '', value: '' }, '跟随设置')].concat(extra,
+                ofKind.map((o) => h('option', {
+                  key: o.pid + '|' + o.id, value: o.pid + '|' + o.id,
+                }, ofKind.length > 1 ? o.label + ' · ' + o.id : o.id))))
+              if (!wrongKind) return pick
+              return h('span', {
+                key: 'm2',
+                style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 },
+              },
+                pick,
+                h('button', {
+                  title: `卡片上原来是「${c.model}」，它不属于${GEN_KIND_LABEL[kind] || '这一类'}。`
+                    + '点一下清掉，回到「跟随设置」。',
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onClick: (e) => {
+                    e.stopPropagation()
+                    updateGen(n.id, { model: '', provider: '' })
+                  },
+                  style: {
+                    font: 'inherit', fontSize: 9.5, padding: '1px 6px',
+                    borderRadius: 8, cursor: 'pointer', flex: '0 0 auto',
+                    background: 'rgba(242,185,84,.16)', color: '#f2b954',
+                    border: '1px solid rgba(242,185,84,.45)',
+                  },
+                }, '类型不符'))
+            })(),
+            // 比例：图片和视频都要。视频这家的 'adaptive' 就是"让模型按内容定"。
+            kind === 'audio' ? null : h('select', {
+              value: c.size || (kind === 'video' ? 'adaptive' : 'auto'),
+              title: '输出比例',
+              onMouseDown: (e) => e.stopPropagation(),
+              onChange: (e) => updateGen(n.id, { size: e.target.value }),
+            }, (kind === 'video'
+              ? ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
+              : ['auto', '21:9', '16:9', '3:2', '4:3', '5:4', '1:1',
+                 '4:5', '3:4', '2:3', '9:16']
+            ).map((r) => h('option', { key: r, value: r },
+              r === 'auto' ? '自动' : r === 'adaptive' ? '自适应' : r))),
+            // 分辨率档位：图片大写（1K/2K/4K），视频小写（480p…4k）。两套不能混。
+            kind === 'audio' ? null : h('select', {
+              value: c.resolution || (kind === 'video' ? '720p' : '2K'),
+              title: '分辨率档位（越高越清楚也越贵）',
+              onMouseDown: (e) => e.stopPropagation(),
+              onChange: (e) => updateGen(n.id, { resolution: e.target.value }),
+            }, (kind === 'video'
+              ? ['480p', '720p', '1080p', '4k']
+              : ['1K', '2K', '4K']
+            ).map((r) => h('option', { key: r, value: r }, r))),
+            // 视频/音频要时长：-1 = 让模型自己定（这家的写法）
+            (kind === 'image') ? null : h('select', {
+              value: String(c.duration || '-1'),
+              title: '时长（自动 = 由模型决定）',
+              onMouseDown: (e) => e.stopPropagation(),
+              onChange: (e) => updateGen(n.id, { duration: e.target.value }),
+            }, ['-1', '4', '5', '6', '8', '10', '12', '15', '20', '30'].map((r) =>
+                h('option', { key: r, value: r }, r === '-1' ? '自动' : r + 's'))),
+            c.n > 1 ? h('span', null, `×${c.n}`) : null,
+            h('span', { className: 'sp' }),
+            h('button', {
+              disabled: busy,
+              onMouseDown: (e) => e.stopPropagation(),
+              onClick: (e) => { e.stopPropagation(); runGen(n) },
+            }, busy ? '生成中…' : '生成')),
+          st ? h('div', {
+            className: 'st' + (st.indexOf('失败') === 0 ? ' err' : ''),
+            title: st,
+          }, st) : null
+        )
+      }
+
+      /* ══ 预览面板（发请求前）══
+         内容全来自后端 genPrep 的 preview：这一块不自己算，免得和后端分叉。 */
+      const renderPreview = () => {
+        if (!prev) return null
+        const d = prev.data || {}
+        const kindLabel = (GEN_KINDS.find((k) => k[0] === d.kind) || [])[1] || d.kind
+        const cur = d.estimate && d.estimate.currency === 'CNY' ? '¥' : '$'
+        const money = d.estimate
+          ? `${cur}${d.estimate.total}`
+            + (d.estimate.n > 1 ? `（${cur}${d.estimate.perCall} × ${d.estimate.n}）` : '')
+            + (d.estimate.from ? ' · 取变体最低价' : '')
+            + ` / ${d.estimate.unit}`
+          : '这家没公开这只模型的单价（不是 0，是不知道）'
+
+        const line = (label, value) => h('div', {
+          key: label,
+          style: { display: 'flex', gap: 8, padding: '2px 0', fontSize: 11 },
+        },
+          h('span', { style: { color: '#7d848e', width: 62, flex: '0 0 auto' } }, label),
+          h('span', {
+            style: { color: '#d6d9de', flex: 1, minWidth: 0, wordBreak: 'break-all' },
+          }, value))
+
+        const params = [d.size ? d.size : '比例随模型',
+                        d.resolution || '', d.duration && d.duration !== '-1'
+                          ? d.duration + 's' : (d.duration ? '时长自动' : ''),
+                        '×' + (d.n || 1)].filter(Boolean).join(' · ')
+
+        const node = h('div', {
+          style: {
+            position: 'fixed', inset: 0, zIndex: 70, background: 'rgba(0,0,0,.72)',
+            display: 'grid', placeItems: 'center', padding: 20, boxSizing: 'border-box',
+          },
+          onClick: (e) => { if (e.target === e.currentTarget) setPrev(null) },
+        },
+          h('div', {
+            style: {
+              width: 'min(620px,94vw)', maxHeight: '86vh', display: 'flex',
+              flexDirection: 'column', background: '#14161a',
+              border: '1px solid rgba(255,255,255,.12)', borderRadius: 12,
+              overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,.7)',
+            },
+          },
+            h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '10px 13px',
+                borderBottom: '1px solid rgba(255,255,255,.08)', flex: '0 0 auto',
+              },
+            },
+              h('b', { style: { fontSize: 13, color: '#e8e9ec' } }, '这次要发什么'),
+              h('span', { style: { fontSize: 10.5, color: '#7d848e' } }, '发出去之前先看一眼'),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                onClick: () => setPrev(null),
+                style: {
+                  font: 'inherit', fontSize: 11, padding: '2px 10px', borderRadius: 6,
+                  cursor: 'pointer', background: 'transparent', color: '#8b9199',
+                  border: '1px solid rgba(255,255,255,.14)',
+                },
+              }, '关闭')),
+
+            h('div', {
+              style: { flex: 1, overflow: 'auto', minHeight: 0, padding: '10px 13px' },
+            },
+              prev.loading
+                ? h('div', {
+                  style: { padding: 20, textAlign: 'center', fontSize: 11.5, color: '#7d848e' },
+                }, '算一下…')
+                : prev.error
+                  ? h('div', {
+                    style: { padding: 12, fontSize: 11.5, color: '#ff9ca1', lineHeight: 1.8 },
+                  }, prev.error)
+                  : h('div', null,
+                    line('类型', kindLabel),
+                    line('模型', d.model || '（跟随设置，但没勾同类模型）'),
+                    line('供应商', d.provider || ''),
+                    line('参数', params),
+                    line('参考图', (d.refs || []).length
+                      ? (d.refs || []).map((r) => `图片${r.order} = ${r.name}`).join('\n')
+                      : '无（纯文生图）'),
+                    line('花费', money),
+                    d.note ? h('div', {
+                      style: {
+                        marginTop: 6, padding: '6px 9px', borderRadius: 7,
+                        background: 'rgba(242,185,84,.1)', color: '#f2b954',
+                        border: '1px solid rgba(242,185,84,.35)',
+                        fontSize: 10.5, lineHeight: 1.8,
+                      },
+                    }, d.note) : null,
+
+                    h('div', {
+                      style: {
+                        marginTop: 10, fontSize: 10.5, color: '#7d848e',
+                      },
+                    }, `提示词全文（${d.promptLength || 0} 字）`),
+                    h('pre', {
+                      style: {
+                        margin: '4px 0 0', padding: '8px 10px', borderRadius: 8,
+                        background: 'rgba(0,0,0,.35)',
+                        border: '1px solid rgba(255,255,255,.08)',
+                        color: '#cfd4da', fontSize: 11, lineHeight: 1.7,
+                        whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                        maxHeight: '38vh', overflow: 'auto',
+                      },
+                    }, d.prompt || ''))),
+
+            h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '10px 13px',
+                borderTop: '1px solid rgba(255,255,255,.08)', flex: '0 0 auto',
+              },
+            },
+              h('span', { style: { fontSize: 10, color: '#5c626b' } },
+                d.mock ? '当前是 MOCK：不会真花钱' : '真跑：会按上面那个价格扣费'),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                onClick: () => setPrev(null),
+                style: {
+                  font: 'inherit', fontSize: 11, padding: '3px 12px', borderRadius: 6,
+                  cursor: 'pointer', background: 'transparent', color: '#8b9199',
+                  border: '1px solid rgba(255,255,255,.14)',
+                },
+              }, '取消'),
+              h('button', {
+                onClick: () => {
+                  const node2 = (nodes || []).find((x) => x.id === prev.nodeId)
+                  setPrev(null)
+                  if (node2) runGen(node2)
+                },
+                style: {
+                  font: 'inherit', fontSize: 11, padding: '3px 12px', borderRadius: 6,
+                  cursor: 'pointer', background: 'rgba(77,159,255,.9)', color: '#fff',
+                  border: '1px solid rgba(77,159,255,.9)',
+                },
+              }, '就按这个生成'))))
+
+        return (createPortal && typeof document !== 'undefined' && document.body)
+          ? createPortal(node, document.body)
+          : node
+      }
+
+      /* 工作台卡片：只说三件事 —— 这是干什么的、连进来没有、运行按钮。
+         参数很少，就放在卡片里，不另开面板。
+
+         **界面全部由后端的参数声明画出来**（src/nodetypes.py 的 WORKBENCH_OPS）：
+         标题、说明、需要连几张、有哪些输入框、按钮文字，这里一个都不写死 ——
+         加一种工作台只需要写 Python。以前这里写死了 split 的三处文案，
+         等于每加一种活就要改一遍 JS，正是 ADR-0009 想消掉的"改三处"。 */
+      const wbSpec = (opId) => {
+        for (const t of (nodeTypes || [])) {
+          for (const o of (t.ops || [])) {
+            if (o.id === opId) return o
+          }
+        }
+        return null
+      }
+
+      /* 按声明画一个参数控件（number / text / bool / select） */
+      const wbControl = (n, spec) => {
+        const p = n.params || {}
+        const val = p[spec.key] === undefined ? spec.default : p[spec.key]
+        const set = (v) => updateWb(n.id, { [spec.key]: v })
+        const common = {
+          title: spec.hint || '',
+          onMouseDown: (e) => e.stopPropagation(),
+        }
+
+        if (spec.type === 'select') {
+          return h('div', { className: 'row', key: spec.key },
+            h('span', { key: 'l' }, spec.label),
+            h('select', {
+              ...common,
+              key: 'i',
+              value: String(val),
+              onChange: (e) => set(e.target.value),
+            }, (spec.options || []).map((o) =>
+                h('option', { key: o.value, value: o.value }, o.label))))
+        }
+        if (spec.type === 'bool') {
+          return h('div', { className: 'row', key: spec.key },
+            h('span', { key: 'l' }, spec.label),
+            h('input', {
+              ...common, key: 'i', type: 'checkbox',
+              checked: val === true || val === 'true',
+              onChange: (e) => set(e.target.checked),
+            }))
+        }
+        if (spec.type === 'number') {
+          return h('div', { className: 'row', key: spec.key },
+            h('span', { key: 'l' }, spec.label),
+            h('input', {
+              ...common, key: 'i', type: 'number',
+              min: spec.min, max: spec.max, step: spec.step || 1,
+              value: String(val === undefined || val === null ? 0 : val),
+              onChange: (e) => set(Number(e.target.value) || 0),
+            }),
+            spec.suffix ? h('span', { key: 's' }, spec.suffix) : null)
+        }
+        // text
+        return h('div', { className: 'row', key: spec.key },
+          h('span', { key: 'l' }, spec.label),
+          h('input', {
+            ...common, key: 'i', type: 'text', className: 'txt',
+            maxLength: spec.maxLength || 200,
+            value: String(val === undefined || val === null ? '' : val),
+            placeholder: spec.placeholder || '',
+            onChange: (e) => set(e.target.value),
+          }))
+      }
+
+      /* ══ 视频 / 音频 / 文件卡片 ══
+
+         视频和音频：卡片上点一下就播，不用双击。
+         播放器放进来以后，卡片**只剩顶部一条能拖**（视频自己会吃掉鼠标事件，
+         不然点播放器就变成拖卡片了）。那条拖动条上写着文件名，正好当标题。
+
+         文件（pdf/zip/psd 坏文件等）：只显示名字和扩展名，双击走大图/预览也没意义。 */
+      const renderMediaCard = (n) => {
+        const media = n.media || 'file'
+        const name = n.name || (n.path || '').split('/').pop() || ''
+        const ext = ((n.path || '').split('.').pop() || '').toUpperCase()
+        const play = mediaPlay[n.id] || {}
+
+        if (media === 'video' || media === 'audio') {
+          if (play.src) {
+            return h('div', { className: 'yc-media playing' },
+              // 拖动条：视频元素会吃掉鼠标事件，所以单独留一条能拖的
+              h('div', {
+                className: 'hd2',
+                title: '拖这里移动卡片',
+                onMouseDown: (e) => e.stopPropagation(),
+              },
+                h('span', { className: 'nm2' }, esc(name)),
+                h('span', { className: 'ext' }, ext)),
+              media === 'video'
+                ? h('video', {
+                    src: play.src, controls: true, autoPlay: true, playsInline: true,
+                    onMouseDown: (e) => e.stopPropagation(),
+                    onLoadedMetadata: (e) => {
+                      const el = e.currentTarget
+                      fixMediaAspect(n, el.videoWidth, el.videoHeight)
+                    },
+                  })
+                : h('audio', {
+                    src: play.src, controls: true, autoPlay: true,
+                    onMouseDown: (e) => e.stopPropagation(),
+                  }))
+          }
+          /* 还没播：视频用**首帧封面**当卡片画面（截过一次就存盘，下次直接有）。
+             没有封面就先给占位 + 播放按钮。
+
+             有封面时**不画文件名**：字压在画面上看不清，也没人靠它认卡片
+             （节点名在角标里）。剩下的就是右下角一个圆键 —— 唯一要点的东西。 */
+          const poster = media === 'video' ? srcs[n.path] : null
+          return h('div', { className: 'yc-media ' + media + (poster ? ' hasposter' : '') },
+            poster ? h('img', { className: 'poster', src: poster, alt: '' }) : null,
+            poster ? null : h('div', { className: 'ic' }, media === 'video' ? '▶' : '♪'),
+            poster ? null : h('div', { className: 'nm2' }, esc(name)),
+            poster ? null : h('div', { className: 'ext' }, ext),
+            play.err
+              ? h('div', { className: 'tip2 err', title: play.err }, '打不开')
+              : h('button', {
+                  className: 'playbtn',
+                  disabled: play.loading,
+                  title: '在这里直接播放',
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onClick: (e) => { e.stopPropagation(); playMedia(n) },
+                }, play.loading ? '…'
+                  : poster ? '▶'
+                    : (media === 'video' ? '▶ 播放' : '♪ 播放')))
+        }
+
+        // 普通文件
+        return h('div', { className: 'yc-media file' },
+          h('div', { className: 'ic' }, '⤓'),
+          h('div', { className: 'nm2' }, esc(name)),
+          h('div', { className: 'ext' }, ext))
+      }
+
+      const renderWorkbench = (n) => {
+        const p = n.params || {}
+        const opId = p.op || ''
+        const spec = wbSpec(opId)
+        const st = genBusy[n.id] || ''
+        const busy = st.indexOf('运行中') === 0
+
+        // 连入的节点，按连线顺序（顺序就是"第几张"）
+        const ins = (edges || [])
+          .filter((e) => e.to === n.id)
+          .map((e) => ({ edge: e, node: (nodes || []).find((x) => x.id === e.from) }))
+          .filter((x) => x.node)
+
+        const title = spec ? spec.title : '工作台'
+        const hint = spec ? spec.hint : '读不到这个工作台的类型，刷新页面试试'
+        const need = spec ? (spec.needs || 0) : 0
+        const canRun = !!spec && ins.length >= need
+
+        return h('div', { className: 'yc-wb' },
+          h('div', { className: 'hd', style: { cursor: 'move' } },
+            h('b', null, title),
+            h('span', null, ins.length ? `连入 ${ins.length} 张` : '未连入'),
+            h('span', { className: 'sp' })),
+          h('div', { className: 'bd', onMouseDown: (e) => e.stopPropagation() },
+            hint ? h('div', null, hint) : null,
+            spec ? (spec.params || []).map((s) => wbControl(n, s)) : null),
+          h('div', { className: 'ft', onMouseDown: (e) => e.stopPropagation() },
+            h('span', null, canRun ? '' : `先连入 ${need} 张`),
+            h('span', { className: 'sp' }),
+            h('button', {
+              disabled: busy || !canRun,
+              title: canRun ? (spec.runHint || '') : `还没有连够 ${need} 张图`,
+              onMouseDown: (e) => e.stopPropagation(),
+              onClick: (e) => { e.stopPropagation(); runWorkbench(n) },
+            }, busy ? '运行中…' : ((spec && spec.run) || '运行'))),
+          st ? h('div', {
+            className: 'st' + (st.indexOf('失败') === 0 ? ' err' : ''),
+            title: st,
+          }, st) : null
+        )
+      }
+
+      return h('div', {
+        className: 'yc-root' + (emb ? ' emb' : '') + (altDown ? ' altmode' : ''),
+        onMouseDown: onDown,
+      },
+        h('div', {
+          className: 'yc-canvas', ref: canvasRef,
+          style: { cursor: spaceMode ? 'grab' : 'default' },
+          onDoubleClick: (e) => {
+            /* 双击空白 = 在这一处加节点（菜单出现在鼠标位置）。
+               双击节点由节点自己处理（图片看大图 / 卡片编辑）。
+               适应画面改按底栏「适应」按钮，不再占这个手势。 */
+            if (e.target.closest('.yc-node')) return
+            if (e.target.closest('.yc-add')) return
+            openAddAt(e.clientX, e.clientY)
+          },
+          onContextMenu: (e) => { e.preventDefault(); e.stopPropagation() },
+
+          /* 刻意**不接** drop。
+             原因：DSH 自己在 document 上装了全页拖放。我一旦 preventDefault
+             并 stopPropagation，它的"文件或图片拖动到此处即可添加"遮罩就
+             收不到 drop/dragleave，会一直卡在屏幕上不消失（真的卡住过）。
+             拖拽这条路口本来就窄，改用「对话图片上的按钮」和「Ctrl+V」两个入口。 */
+        },
+          h('div', {
+            className: 'yc-stage',
+            style: { transform: `translate(${view.x}px,${view.y}px) scale(${view.z})` },
+          },
+            // 连线画在节点下面。pointer-events 只在描边上有，圈选不会被线挡住。
+            h('svg', { className: 'yc-links', width: 1, height: 1, key: 'links',
+              ref: svgRef },
+              (edges || []).map((e) => {
+                const a = byId[e.from], b = byId[e.to]
+                if (!a || !b) return null
+                const hot = sel.includes(e.from) || sel.includes(e.to)
+                return h('path', {
+                  key: e.id,
+                  'data-e': e.id,
+                  d: linkPath(a, b),
+                  fill: 'none',
+                  stroke: hot ? '#4d9fff' : '#4a505a',
+                  strokeWidth: hot ? 2.2 : 1.6,
+                  strokeLinecap: 'round',
+                  onContextMenu: (ev) => {
+                    ev.preventDefault(); ev.stopPropagation(); dropEdge(e)
+                  },
+                }, h('title', null, '右键断开这条线'))
+              }),
+              // 正在拉的那根
+              linkRef.current && byId[linkRef.current.from] && linkTo
+                ? h('path', {
+                    key: 'linking',
+                    d: linkPath(byId[linkRef.current.from], {
+                      x: linkTo.x, y: linkTo.y, w: 0, h: 0,
+                    }),
+                    fill: 'none', stroke: '#4d9fff', strokeWidth: 2,
+                    strokeDasharray: '5 4',
+                  })
+                : null
+            ),
+            /* 分组画在所有内容**之前**（它们有半透明底，画在上面会盖住图）。
+               Array.sort 是稳定排序，同类型的相对顺序不变。 */
+            [...vis]
+              .sort((a, b) => ((a.type || '') === 'group' ? 0 : 1)
+                - ((b.type || '') === 'group' ? 0 : 1))
+              .map((n) => {
+              const isSel = sel.includes(n.id)
+              const st = STAGE_BY[n.stage] || { name: n.stage, color: '#666' }
+              const nt = n.type || (n.kind === 'gen' ? 'gen' : 'asset')
+              const isGen = nt === 'gen'
+              const isWb = nt === 'workbench'
+              const isGroup = nt === 'group'
+              // 有"进"端口的类型：生图卡片、工作台
+              const hasIn = isGen || isWb
+              return h('div', {
+                key: n.id,
+                /* 拿到 DOM 句柄：拖动时直接改 transform，不触发 React 渲染。
+                   卸载时清掉，避免引用已删除的节点。 */
+                ref: (el) => {
+                  if (el) nodeEls.current[n.id] = el
+                  else delete nodeEls.current[n.id]
+                },
+                className: 'yc-node' + (isSel ? ' sel' : '') + (isGen ? ' gen' : '')
+                  + (isWb ? ' wb' : '') + (isGroup ? ' grp' : ''),
+                title: isGen ? '生图卡片（拖标题栏移动）'
+                  : isWb ? '工作台（拖标题栏移动）'
+                    : isGroup ? '分组：拖动它会连里面的图一起走'
+                      : '阶段：' + st.name,
+                style: {
+                  /* 位置用 transform 而不是 left/top：
+                     改 left/top 每帧都要重新布局（layout），改 transform 只走合成器，
+                     拖动时的掉帧主要就来自这里。左上角锚在 (0,0)，
+                     实际位置由 translate3d 给。 */
+                  left: 0, top: 0,
+                  transform: `translate3d(${n.x}px, ${n.y}px, 0)`,
+                  width: n.w, height: n.h,
+                  cursor: spaceMode ? 'grab' : 'move',
+                  // 分组 = 边框颜色。零额外元素，不挡图不占空间。
+                  borderColor: st.color,
+                },
+                onMouseDown: (e) => startDrag(e, n),
+                onContextMenu: (e) => showMenu(e, n),
+                onDoubleClick: () => {
+                  // 分组双击 = 改名字（它没有图，看大图没意义）
+                  if (isGroup) { setEditing(n.id); return }
+                  if (!isGen && !isWb) openZoom(n)
+                },
+              },
+                // 生图卡片：整张就是界面，没有图片
+                isGen ? renderGen(n) : null,
+                // 工作台：整张就是界面，没有图片
+                isWb ? renderWorkbench(n) : null,
+                // 卡片名（左上角、卡片外）。点一下就地编辑。分组用它当标题。
+                (isGen || isWb) ? null : h('div', {
+                  className: 'yc-name' + (isGroup ? ' grpname' : '')
+                    + (n.name ? '' : ' empty'),
+                  title: n.name ? ('双击改名：' + n.name)
+                    : (isGroup ? '双击给这个分组起名' : '双击给这张图起个名字'),
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onDoubleClick: (e) => {
+                    e.stopPropagation()
+                    setEditing(n.id)
+                  },
+                },
+                  editing === n.id
+                    ? h('input', {
+                        autoFocus: true,
+                        defaultValue: n.name || '',
+                        placeholder: '名字…',
+                        maxLength: 60,
+                        onMouseDown: (e) => e.stopPropagation(),
+                        onKeyDown: (e) => {
+                          e.stopPropagation()
+                          if (e.key === 'Enter') renameNode(n.id, e.target.value)
+                          else if (e.key === 'Escape') setEditing(null)
+                        },
+                        onBlur: (e) => renameNode(n.id, e.target.value),
+                      })
+                    : (n.name || (isGroup ? '分组' : '+ 命名'))),
+
+                // 判定点（卡片外右上角）。分组已经靠边框色了，这里只管判定。
+                (() => {
+                  const js = (n.archive && n.archive.judge && n.archive.judge.state) || ''
+                  if (!js || js === '候选') return null
+                  const jm = JUDGE_BY[js] || {}
+                  return h('div', {
+                    className: 'yc-judge',
+                    title: '判定：' + js
+                      + (n.archive.judge.why ? '（' + n.archive.judge.why + '）' : ''),
+                    style: { background: jm.color || '#888' },
+                  })
+                })(),
+                n.mock ? h('span', { className: 'mock' }, 'MOCK') : null,
+                /* 按素材种类画：图 → <img>；视频/音频/文件 → 占位卡。
+                   视频和音频没有缩略图（视频要 ffmpeg 抽帧，音频没画面），
+                   所以这里画一张"能认出来是什么"的卡，双击再放。
+                   占位卡不做成 <video>：一张卡片就挂一个解码器，
+                   十几张视频同时挂着会直接吃掉内存。 */
+                (n.media || 'image') === 'image'
+                  ? (srcs[n.path] ? h('img', {
+                      src: srcs[n.path],
+                      alt: '',
+                      title: '拖动 = 移动 · 左下角圆圈 = 发送到对话框',
+                    }) : null)
+                  : renderMediaCard(n),
+                // 底部预设名渐变条已去掉（会盖住图片底部，像一条深色阴影）。
+                // 预设名改由卡片左上角的 name 承担；没命名时悬停也能看到 title。
+                // 选中时右下角出改大小手柄
+                isSel ? h('div', {
+                  className: 'yc-resize',
+                  title: isGroup
+                    ? '拖动改分组大小（Alt 关网格吸附）'
+                    : '拖动改大小（保持原图比例；Alt 关网格吸附）',
+                  onMouseDown: (e) => {
+                    e.stopPropagation()
+                    e.preventDefault()
+                    resize.current = {
+                      id: n.id, sx: e.clientX, sy: e.clientY,
+                      w0: n.w, h0: n.h,
+                      // 分组是框，不锁比例；图片锁原图比例（拿不到就用当前比例）
+                      free: isGroup,
+                      aspect: n.aspect || (n.w / n.h) || 1,
+                    }
+                  },
+                }) : null,
+
+                // 端口：图片右边一个"出"，卡片左边一个"进"。
+                // 拖出去松手落在谁身上就连给谁 —— 这是「指着这张画那批」的入口。
+                // 分组没有端口（它只装东西，不传数据）。
+                isGroup ? null
+                  : hasIn
+                  ? h('div', {
+                      className: 'yc-port in',
+                      title: isWb
+                        ? '把图片拖到这张卡片上，工作台就用它当输入'
+                        : '参考图从这里进（拖图片的圆点到这张卡片上）',
+                      onMouseDown: (e) => e.stopPropagation(),
+                    })
+                  : h('div', {
+                      className: 'yc-port out',
+                      title: '拖这个圆点到生图卡片 / 工作台上，它就会成为输入',
+                      onMouseDown: (e) => startLink(e, n),
+                    }),
+
+                // 发送到对话框：点一下，图片就进附件栏。
+                !isGroup && !hasIn && srcs[n.path] ? h('div', {
+                  className: 'yc-send' + (genBusy[n.id] ? ' busy' : ''),
+                  title: '发送到对话框（点了就出现在下面的附件栏，再自己按发送）',
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onClick: (e) => { e.stopPropagation(); sendToChat(n) },
+                }, genBusy[n.id] ? '…' : '⤴') : null
+              )
+            })
+          ),
+
+          /* 智能参考线：固定两个 div，由拖动逻辑直接改 style（见 paintGuides）。
+             不走 state 是因为它的位置在拖动中每帧都变 —— 走 state 就等于
+             每帧渲染一次整棵画布，那正是"开着参考线就卡"的原因。 */
+          h('div', {
+            ref: (el) => { guideEls.current.v = el },
+            style: {
+              position: 'absolute', background: '#ff5fa2', pointerEvents: 'none',
+              zIndex: 6, display: 'none', top: 0, width: 1, height: '100%',
+            },
+          }),
+          h('div', {
+            ref: (el) => { guideEls.current.h = el },
+            style: {
+              position: 'absolute', background: '#ff5fa2', pointerEvents: 'none',
+              zIndex: 6, display: 'none', left: 0, height: 1, width: '100%',
+            },
+          }),
+
+          // 框选矩形
+          box ? h('div', {
+            style: {
+              position: 'absolute', pointerEvents: 'none', zIndex: 7,
+              left: box.x0, top: box.y0,
+              width: Math.abs(box.x1 - box.x0),
+              height: Math.abs(box.y1 - box.y0),
+              border: '1px solid #4d9fff',
+              background: 'rgba(77,159,255,.12)',
+            },
+          }) : null,
+          nodes === null && !err
+            ? h('div', { className: 'yc-hint' }, '载入中…',
+                h('br'),
+                emb ? null : h('span', { style: { fontSize: 11.5, opacity: .8 } },
+                  '（底部「✕ 返回对话」或按 Esc 可以退出）'))
+            : nodes && nodes.length === 0
+              ? h('div', { className: 'yc-hint' },
+                  '画布是空的', h('br'),
+                  h('span', { style: { fontSize: 11.5 } }, '先去生成几张图'),
+                  h('br'),
+                  emb ? null : h('span', { style: { fontSize: 11.5, opacity: .8 } },
+                    '（底部「✕ 返回对话」或按 Esc 可以退出）'))
+              : null
+        ),
+
+        // 控制条全部放在底部 —— 顶部被窗口标题栏占着，放上面会被挡住
+        h('div', { className: 'yc-tip' },
+          '拖空白框选 · 空格/中键平移 · 滚轮缩放 · 拖图移动 · Alt+拖复制'
+          + ' · ＋导入批量放图 / Ctrl+V 粘一张 · 图左下角 ⤴ = 发到对话框'
+          + ' · 双击看大图'),
+
+        toast ? h('div', { className: 'yc-toast' + (toast.bad ? ' bad' : '') },
+          toast.text) : null,
+
+        h('div', { className: 'yc-foot' },
+          h('div', { className: 'yc-grp' },
+            STAGES.map(s => h('span', {
+              key: s.id,
+              className: 'yc-chip' + (hidden.includes(s.id) ? ' off' : ''),
+              onClick: () => toggleStage(s.id),
+              title: hidden.includes(s.id)
+                ? `「${s.name}」已隐藏，点一下显示`
+                : `点一下隐藏「${s.name}」`,
+              style: hidden.includes(s.id) ? {} : {
+                background: s.color + '22', color: s.color, borderColor: s.color + '44',
+              },
+            }, `${s.name} ${countBy[s.id] || 0}`))),
+
+          h('button', {
+            className: 'yc-btn', title: '缩小（滚轮也行）',
+            onClick: () => setView(v => ({ ...v, z: Math.max(0.08, v.z / 1.2) })),
+          }, '−'),
+          h('span', { className: 'yc-zoom', title: '当前缩放' }, Math.round(view.z * 100) + '%'),
+          h('button', {
+            className: 'yc-btn', title: '放大（滚轮也行）',
+            onClick: () => setView(v => ({ ...v, z: Math.min(4, v.z * 1.2) })),
+          }, '＋'),
+
+          /* 吸附参考线开关：不喜欢粉色线的用户可以直接关掉。
+             关掉只影响拖动时的对齐提示，不影响网格吸附本身。 */
+          h('button', {
+            className: 'yc-btn' + (snapOn ? '' : ' off'),
+            title: snapOn
+              ? '对齐参考线：开（拖动时会吸附并显示粉色线）。点一下关掉'
+              : '对齐参考线：关。点一下打开',
+            onClick: () => setSnapOn((v) => !v),
+            style: { opacity: snapOn ? 1 : 0.45 },
+          }, snapOn ? '⊹ 参考线' : '⊹ 参考线关'),
+
+          h('button', {
+            className: 'yc-btn', disabled: !canUndo,
+            title: '撤销 (Ctrl+Z)',
+            style: canUndo ? {} : { opacity: .35, cursor: 'default' },
+            onClick: () => canUndo && undo(),
+          }, '↶'),
+          h('button', {
+            className: 'yc-btn', disabled: !canRedo,
+            title: '重做 (Ctrl+Shift+Z)',
+            style: canRedo ? {} : { opacity: .35, cursor: 'default' },
+            onClick: () => canRedo && redo(),
+          }, '↷'),
+
+          h('button', {
+            className: 'yc-btn', title: '从素材库加图到画布',
+            onClick: () => setPickerOpen(true),
+          }, '＋ 素材'),
+
+          /* 批量导入本地图片。
+             这条路故意不走拖拽 —— 见 importFiles 上面那段注释。 */
+          h('button', {
+            className: 'yc-btn',
+            title: '从本地导入：图片 / PSD / 视频 / 音频 / 其它文件（可多选、可 Ctrl+A 全选）',
+            onClick: () => fileInputRef.current && fileInputRef.current.click(),
+          }, '⤒ 导入'),
+
+          h('input', {
+            type: 'file',
+            multiple: true,
+            /* 不限 accept：给了具体列表反而会把 .psd/.blend 这类挡在外面
+                （各系统的 MIME 映射不一致）。收什么由上面的扩展名白名单判定。 */
+            ref: fileInputRef,
+            /* data-youhui 这个标记很重要：DSH 的「发送到对话框」是靠在页面里
+               找 input[type=file] 实现的，不排除掉会把我们的导入框认错。 */
+            'data-youhui': 'import',
+            style: { display: 'none' },
+            onChange: (e) => {
+              const fs = e.target.files
+              importFiles(fs)
+              e.target.value = ''    // 清空，允许再次选同一批
+            },
+          }),
+
+          sel.length
+            ? h('button', {
+                className: 'yc-btn close',
+                title: `从画布移除选中的 ${sel.length} 个（不删素材图）`,
+                onClick: () => removeNodes(sel),
+              }, `✕ ${sel.length}`)
+            : null,
+
+          h('button', {
+            className: 'yc-btn', title: '把所有图缩放到一屏内',
+            // 包一层：直接 onClick: fit 会把事件当第一个参数传进去
+            onClick: () => fit(),
+          }, '适应'),
+          h('button', {
+            className: 'yc-btn', title: '回到 100% 原始大小',
+            onClick: () => setView({ x: 60, y: 90, z: 1 }),
+          }, '100%'),
+
+          h('div', { className: 'yc-sep' }),
+
+          h('button', {
+            className: 'yc-btn',
+            title: dirty ? '有改动还没存，点一下立刻保存' : '已保存到 data/canvas.json',
+            onClick: () => save(),
+          }, dirty ? '保存*' : '已保存'),
+
+          emb
+            ? h('button', {
+                className: 'yc-btn primary',
+                title: '全屏打开画布（占满整个窗口）',
+                onClick: () => props.onFullscreen && props.onFullscreen(),
+              }, '⛶ 全屏')
+            : h('button', {
+                className: 'yc-btn close',
+                title: '回到对话界面（按 Esc 也行）',
+                onClick: onClose || (() => {}),
+              }, '✕ 返回对话')
+        ),
+
+        addOpen ? h('div', {
+          className: 'yc-add',
+          // 从双击点往右下弹（不是往上 —— 这里不在底栏）
+          style: { left: addPos.x, top: addPos.y },
+          onMouseDown: (e) => e.stopPropagation(),
+        },
+          h('div', { className: 'hd2' }, '在这里加'),
+          h('div', {
+            className: 'it',
+            title: '写提示词，把参考图连进来，然后生成',
+            onClick: () => { setAddOpen(false); addGenCard(addWorld) },
+          }, '生图卡片'),
+          (nodeTypes || []).filter((t) => t.id === 'workbench').map((t) =>
+            (t.ops || []).map((op) => h('div', {
+              key: t.id + ':' + op.id,
+              className: 'it',
+              title: op.hint,
+              onClick: () => addNode(t.id, { op: op.id }),
+            }, op.title))),
+          /* 分组：不需要选"哪种活"，直接加 */
+          (nodeTypes || []).filter((t) => t.id === 'group').map((t) =>
+            h('div', {
+              key: 'add:' + t.id,
+              className: 'it',
+              title: t.hint,
+              onClick: () => addNode(t.id, {}),
+            }, t.title)),
+          !nodeTypes ? h('div', { className: 'sub' }, '正在读类型表…') : null
+        ) : null,
+
+        err ? h('div', { style: {
+          position: 'fixed', left: '50%', top: 70, transform: 'translateX(-50%)',
+          background: 'rgba(242,84,91,.12)', border: '1px solid rgba(242,84,91,.35)',
+          color: '#ff9ca1', padding: '9px 14px', borderRadius: 8, fontSize: 12, zIndex: 8,
+          maxWidth: '70vw',
+        } }, err) : null,
+
+        menu ? h('div', {
+          className: 'yc-menu',
+          style: {
+            left: Math.min(menu.x, window.innerWidth - 180),
+            top: Math.min(menu.y, window.innerHeight - 220),
+          },
+        },
+          h('div', { style: { fontSize: 10.5, color: '#5c626b', padding: '4px 11px 6px' } },
+            '移到哪一组？'),
+          STAGES.map(s => h('div', {
+            key: s.id,
+            className: 'it',
+            onClick: () => setStage(menu.node, s.id),
+          },
+            h('span', { className: 'd', style: { background: s.color } }),
+            h('span', null, s.name),
+            menu.node.stage === s.id
+              ? h('span', { style: { marginLeft: 'auto', fontSize: 10.5, color: '#5c626b' } }, '当前')
+              : null)),
+          h('div', { className: 'sep' }),
+          // 判定：选中多个就整批改
+          h('div', { style: { fontSize: 10.5, color: '#5c626b', padding: '4px 11px 6px' } },
+            sel.length > 1 ? `判定这 ${sel.length} 个` : '判定'),
+          JUDGE.map(j => h('div', {
+            key: j.id, className: 'it',
+            onClick: () => setJudge(sel.length > 1 ? sel : [menu.node.id], j.id),
+          },
+            h('span', { className: 'd', style: { background: j.color } }),
+            h('span', null, j.id),
+            (menu.node.archive || {}).judge
+              && (menu.node.archive || {}).judge.state === j.id
+              ? h('span', { style: { marginLeft: 'auto', fontSize: 10.5, color: '#5c626b' } }, '当前')
+              : null)),
+          h('div', { className: 'sep' }),
+          /* 分组没有档案也没有图 —— 这两项对它没意义，不显示 */
+          (menu.node.type || 'asset') === 'group' ? null : h('div', {
+            className: 'it',
+            onClick: () => openArchive(menu.node),
+          }, h('span', null, '看档案')),
+          (menu.node.type || 'asset') === 'group' ? null : h('div', {
+            className: 'it',
+            onClick: () => {
+              hideMenu()
+              openZoom(menu.node)
+            },
+          }, h('span', null, '看大图')),
+          h('div', {
+            className: 'it',
+            title: '复制一份放旁边。卡片会把连进来的参考图一起复制 —— 「再生成一版」用这个，别改原件',
+            onClick: () => cloneNodeAt(menu.node),
+          }, h('span', null, menu.node && menu.node.kind === 'gen'
+              ? '复制这张卡片（再开一版）' : '复制一份')),
+          /* 打组：选中多个时才出现（单个打组没意义） */
+          sel.length > 1 ? h('div', {
+            className: 'it',
+            title: '把选中的这些框成一组，之后拖分组会连它们一起走（Ctrl+G）',
+            onClick: () => { hideMenu(); groupSelected(sel) },
+          }, h('span', null, `打成一组（${sel.length} 个）`)) : null,
+          h('div', {
+            className: 'it danger',
+            title: '从画布移除，素材图不会被删',
+            onClick: () => removeNodes(sel.length > 1 ? sel : [menu.node.id]),
+          }, h('span', null, sel.length > 1 ? `移除这 ${sel.length} 个` : '从画布移除'))
+        ) : null,
+
+        detail ? h(ArchivePanel, {
+          node: detail.node,
+          loading: detail.loading,
+          err: detail.err,
+          onClose: () => setDetail(null),
+          onJudge: (state) => {
+            setJudge([detail.node.id], state)
+            setDetail((d) => d ? {
+              ...d,
+              node: { ...d.node, archive: {
+                ...(d.node.archive || {}),
+                judge: { ...((d.node.archive || {}).judge || {}), state, by: 'user' },
+              } },
+            } : d)
+          },
+        }) : null,
+
+        /* 发请求前的预览（fixed 弹层，自己算不着后端的数据） */
+        renderPreview(),
+
+        pickerOpen ? h('div', { className: 'yc-pick' },
+          h('div', { className: 'box' },
+            h('div', { className: 'hd' },
+              h('b', null, '从素材库加图'),
+              h('span', { style: { fontSize: 11, color: '#6b727b' } },
+                pickerAssets ? `${pickerAssets.length} 张` : '读取中…'),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                className: 'yc-btn', onClick: () => setPickerOpen(false),
+              }, '关闭')),
+            h('div', { className: 'bd' },
+              pickerAssets === null
+                ? h('div', { className: 'yc-load' }, '读取中…')
+                : pickerAssets.map((a) => h('div', {
+                    key: a.id, className: 'it', title: a.name || a.id,
+                    onClick: () => addAsset(a),
+                  },
+                    h('img', { src: fileUrl(a.file), alt: '', loading: 'lazy' }),
+                    h('div', { className: 'nm' }, esc(a.name || a.id))))))) : null,
+
+        zoom ? h('div', {
+          className: 'yc-zoomimg',
+          onClick: () => {
+            if (zoom.objUrl) URL.revokeObjectURL(zoom.objUrl)
+            setZoom(null)
+          },
+          // 滚轮缩放：必须手动挂 passive:false，React 的 onWheel 拦不住默认行为
+          ref: (el) => {
+            if (!el || el.__wheelBound) return
+            el.__wheelBound = true
+            el.addEventListener('wheel', (e) => {
+              e.preventDefault()
+              const step = e.deltaY > 0 ? 0.88 : 1.12
+              setZoom((cur) => cur
+                ? { ...cur, z: Math.min(12, Math.max(0.3, cur.z * step)) }
+                : cur)
+            }, { passive: false })
+          },
+        },
+          /* 媒体（视频/音频）用原生播放器；图片还是缩放看大图。 */
+          (zoom.media === 'video' || zoom.media === 'audio')
+            ? h('div', {
+                style: {
+                  display: 'flex', flexDirection: 'column', alignItems: 'center',
+                  gap: 12, maxWidth: '86vw',
+                },
+                // 点播放器本身不要关掉预览
+                onClick: (e) => e.stopPropagation(),
+              },
+                zoom.loading ? h('div', { style: { color: '#8b9199', fontSize: 13 } },
+                  '读取中…') : null,
+                zoom.err ? h('div', { style: { color: '#ff9ca1', fontSize: 13 } },
+                  zoom.err) : null,
+                zoom.src
+                  ? (zoom.media === 'video'
+                      ? h('video', {
+                          src: zoom.src, controls: true, autoPlay: true,
+                          style: { maxWidth: '86vw', maxHeight: '78vh', borderRadius: 8 },
+                        })
+                      : h('audio', {
+                          src: zoom.src, controls: true, autoPlay: true,
+                          style: { width: '60vw', maxWidth: 560 },
+                        }))
+                  : null,
+                h('div', { className: 'hint' }, '点空白关闭 · Esc 退出'))
+            : h('img', {
+                src: zoom.src,
+                style: { transform: `scale(${zoom.z})` },
+                // 点图片本身不关闭（放大后想细看，误点一下别给我关掉）
+                onClick: (e) => e.stopPropagation(),
+              }),
+          (zoom.media === 'video' || zoom.media === 'audio') ? null
+            : h('div', { className: 'hint' },
+                `${Math.round(zoom.z * 100)}%　滚轮缩放 · 点空白关闭 · Esc 退出`)
+        ) : null
+      )
+    }
+
+    return Canvas
+    }

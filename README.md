@@ -47,7 +47,8 @@ dsh plugin add @leafzephyr/dsh-youhui
 - **不是生图模型**，不含任何生成额度。要自己配生图服务的 API key
 - **不解决「画得好不好」**。提示词和模型决定画面，这个插件管的是「把出图这件事接进工作流」
 - **不代跑 Midjourney**。MJ 需要自备账号，在它自己的网页/Discord 里用；插件不碰
-- **不做 3D、不做 Spine、不做视频**。只针对 2D 交付
+- **不做 3D、不做 Spine**。只针对 2D 交付；生图卡片能出图片 / 视频 / 音频，
+  但没有视频剪辑、时间线这类功能
 
 ---
 
@@ -103,9 +104,20 @@ DSH 的插件是通过 profile 的 `dependencies` 登记的，`link:` 指向插�
 
 这种装法**不会**有版本更新提示（本地目录没有版本可比）。
 
-> 两种装法的数据位置不同：方式 B 的数据留在仓库目录里；方式 A 的数据在
-> `~/.dsh/youhui/`（因为 `node_modules` 不该写用户数据）。
-> 换装法前先把 `data/`、`assets/`、`config/` 拷过去。
+> 从 0.7.0 起，两种装法的**数据都在 `~/.dsh/youhui/`**（独立目录，跟代码在哪无关），
+> 可以在 设置 → 存储与备份 里换位置、导出 / 导入备份。
+> 如果你以前用方式 B 在仓库目录里存过数据，插件会**继续沿用旧位置**，设置页会提示
+> 「旧位置」并给一键「迁移到默认位置」（旧文件保留不删）。
+
+> **装不上 / 更新失败？** 0.4.0 是一个坏包（包名三处只改了一处），从它更新时 DSH 会先
+> 移除旧版再装新版，旧版留下的入口如果还在 profile 的 `cordis.patch.yml` 里（条目 id
+> `dsh-youhui-plugin`，name `@leafzephyr/dsh-youhui`），移除这一步就会失败
+> （`ModuleNotFoundError: Cannot find package '@leafzephyr/dsh-youhui'`）。
+> 处理：备份 `~/.dsh/profiles/<profile>/cordis.patch.yml`，删掉那条手工加过的
+> `dsh-youhui-plugin` 条目，再到 插件 页点「添加插件」→ `@leafzephyr/dsh-youhui`。
+> 还是不行就先把 profile 里的 `@leafzephyr/dsh-youhui` 依赖移除干净再装一次。
+> GitHub 上的仓库是**源码**（给 `link:` 方式 B 用的），没有根 `package.json`，
+> 不能当 git 包直接装 —— 安装只走 npm。
 
 **3. 配生图服务**
 

@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-youhui",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "type": "module",
   "description": "游绘 · 面向 2D 游戏美术的 DSH 画布插件：参考图连线生图、素材管理、档案追溯",
   "author": "Leafzephyr",
@@ -32,6 +32,7 @@
   "files": [
     "index.js",
     "client.js",
+    "client-src",
     "cordis.patch.yml",
     "lib",
     "locale",
@@ -81,6 +82,7 @@
     "test": "node test-render.mjs && node lib/bridge.test.mjs",
     "test:render": "node test-render.mjs",
     "test:bridge": "node lib/bridge.test.mjs",
-    "test:py": "python lib/test_split.py && python lib/test_workbench.py && python lib/test_assets.py"
+    "test:storage": "node lib/storage.test.mjs",
+    "test:py": "python lib/test_split.py && python lib/test_workbench.py && python lib/test_assets.py && python lib/test_models.py && python lib/test_media.py && python lib/test_preview.py && python lib/test_env.py && python lib/test_storage.py"
   }
 }

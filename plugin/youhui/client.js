@@ -1,3 +1,10 @@
+/* ⚠ 这个文件是**生成**的，别直接改。
+   源码在 plugin/youhui/client-src/（按文件名顺序拼），改完跑：
+       node tools/build_client.mjs
+   test-render.mjs 会先检查有没有漂移，忘了构建会直接红。
+*/
+/* 00 · 加载器外壳与全局常量。
+      ⚠ 所有分片共享 factory 的作用域 —— 它们不是独立模块，拼在一起才成立。 */
 /**
  * 游绘 · 游戏美术工作台 · 客户端半边
  *
@@ -31,6 +38,8 @@ window.__ModuleLoader__.load({
        Studio 每次切项目时同步一次。 */
     let CURRENT_PID = ''
 
+/* 10 · 面板样式表（yh-style）+ ensureCss + esc。
+      「能不能用」的布局一律内联在组件里，这张表只管 hover / 焦点这类装饰。 */
     const CSS = `
 .yh-wrap{font:13px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   color:var(--dsw-alias-label-primary,#e8e9ec);display:flex;flex-direction:column;
@@ -125,13 +134,41 @@ window.__ModuleLoader__.load({
 .yh-prov .ln input:focus{outline:none;border-color:#4d9fff}
 .yh-sect{font-size:10.5px;color:#7d848e;letter-spacing:.06em;
   margin:14px 2px 8px}
+
+/* 模型清单弹层（设置页）—— 只剩"装饰"。
+
+   布局（fixed / 撑满 / 滚动区 / 可见的底栏）**一律写内联**，理由：
+   弹层能不能立起来是"功能"，不能押在一张样式表上。2026-12-24 连着踩两次：
+   第一次样式写进了画布那张表（yc-style）等于没写；第二次热替换后
+   <style> 内容是旧的、新类名一条不生效 —— 两次的表现都是"265 行全铺开、
+   底部「完成」跑到屏幕外，看起来像没有保存按钮"。
+
+   这张表只管 hover / 焦点这类不进内联的东西；
+   改了这里的规则会随着 ensureCss 就地替换生效，不用硬刷新。 */
+.yh-mpk *{box-sizing:border-box}
+.yh-mpk .srch{flex:1;min-width:90px;font:inherit;font-size:11px;padding:3px 8px;
+  border-radius:6px;border:1px solid rgba(255,255,255,.12);
+  background:rgba(0,0,0,.32);color:#e8e9ec;outline:none}
+.yh-mpk .srch:focus{border-color:#4d9fff}
+.yh-mpk .row:hover{background:rgba(255,255,255,.055)}
 `
 
     let cssDone = false
+    /* 注入样式表。
+
+       **不能只凭 cssDone / 元素已存在就跳过**：插件热替换（改代码不刷新页面）时
+       <style> 会留在 DOM 里，但内容是上一版 —— 新写的类一条都不生效，
+       而且一个字都不报错，表现为「这个元素根本没有样式」。
+       2026-12-24 连续踩了两次（模型清单弹层摊成纯文本、点了没反馈）。
+       所以：元素在、内容不一样 → 就地换掉。 */
     function ensureCss() {
-      if (cssDone) return
+      const old = document.getElementById('yh-style')
+      if (old) {
+        if (old.textContent !== CSS) old.textContent = CSS
+        cssDone = true
+        return
+      }
       cssDone = true
-      if (document.getElementById('yh-style')) return
       const el = document.createElement('style')
       el.id = 'yh-style'
       el.textContent = CSS
@@ -149,6 +186,7 @@ window.__ModuleLoader__.load({
       return r.value
     }
 
+/* 20 · RPC 封装与数据 hook（call / useYouhui / useThumbs）。 */
     /* ---------- 数据 ---------- */
     function useYouhui(rpc) {
       const [recipes, setRecipes] = useState(null)
@@ -205,6 +243,7 @@ window.__ModuleLoader__.load({
       return srcs
     }
 
+/* 30 · 画布的数据模型：判定表 / 档案面板 / 适应画面算法 / 分组归属判定。 */
     /* ══ 无限画布（从 canvas.js 内联）══ */
     /* 档案里的判定状态 —— 跟 src/archive.py 的 JUDGE_STATES 一致。
        颜色语义：绿=可用、蓝=在看、灰=候选、红=弃 */
@@ -401,6 +440,8 @@ window.__ModuleLoader__.load({
       return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
     }
 
+/* 40 · 无限画布本体：画布样式表（yc-style）+ Canvas 组件。
+      这是最大的一块；再拆要连「拖动不经过 React」那条路径一起想。 */
     const makeCanvas = function (React, rpc, call) {
     const h = React.createElement
     const { useState, useEffect, useRef, useCallback } = React
@@ -502,13 +543,20 @@ window.__ModuleLoader__.load({
 .yc-node .yc-media.hasposter .poster{position:absolute;inset:0;width:100%;
   height:100%;object-fit:cover;border-radius:7px}
 .yc-node .yc-media.hasposter .ic,
-.yc-node .yc-media.hasposter .nm2,
-.yc-node .yc-media.hasposter .ext,
 .yc-node .yc-media.hasposter .playbtn{position:relative;z-index:2}
 .yc-node .yc-media.hasposter .ic{opacity:0}
-.yc-node .yc-media.hasposter .nm2,
-.yc-node .yc-media.hasposter .ext{color:#eef1f5;
-  text-shadow:0 1px 3px rgba(0,0,0,.9)}
+/* 有封面：**只留右下角一个圆键**。
+   文件名压在图上看不清，也没人靠它认卡片 —— 节点名在角标/档案里另有地方看。 */
+.yc-node .yc-media.hasposter .playbtn{
+  position:absolute;right:7px;bottom:7px;z-index:3;margin:0;
+  width:30px;height:30px;padding:0;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  font-size:11px;line-height:1;background:rgba(12,14,18,.72);color:#fff;
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:0 2px 8px rgba(0,0,0,.55)}
+.yc-node .yc-media.hasposter .playbtn:hover{background:rgba(77,159,255,.9);
+  border-color:#fff;color:#fff}
+.yc-node .yc-media.hasposter .playbtn:disabled{opacity:.55}
 .yc-node .yc-media.hasposter{background:linear-gradient(transparent 40%,
   rgba(0,0,0,.55))}
 /* 按住 Alt：所有图亮起蓝框 = 现在拖动是"复制一份"（Photoshop 的习惯）。
@@ -749,8 +797,14 @@ window.__ModuleLoader__.load({
 `
 
     let cssDone = false
+    /* 同 yh-style：元素在但内容是旧的，就就地换掉（热替换时不会跳过注入） */
     function ensureCss() {
-      if (cssDone) return
+      const old = document.getElementById('yc-style')
+      if (old) {
+        if (old.textContent !== CSS) old.textContent = CSS
+        cssDone = true
+        return
+      }
       cssDone = true
       const el = document.createElement('style')
       el.id = 'yc-style'
@@ -872,6 +926,9 @@ window.__ModuleLoader__.load({
       useEffect(() => { linksRef.current = edges || [] }, [edges])
       const [linkTo, setLinkTo] = useState(null)   // 拉线时的线尾（世界坐标）
       const [genBusy, setGenBusy] = useState({})   // nodeId -> 状态文字
+      /* 发请求前的预览：{ nodeId, loading, data, error }。
+         内容全由后端算（genPrep → preview），因为参考图位次和价格都在后端。 */
+      const [prev, setPrev] = useState(null)
       /* 卡片上直接播放：nodeId → { loading, src, err }
          只有点了播放的视频/音频才会取字节，没点的一张都不下载。 */
       const [mediaPlay, setMediaPlay] = useState({})
@@ -900,6 +957,47 @@ window.__ModuleLoader__.load({
             const r = await call(rpc, 'nodeTypes', {})
             if (alive && r?.ok) setNodeTypes(r.types || [])
           } catch { /* 读不到就退化成"未知工作台"，不弹错 */ }
+        })()
+        return () => { alive = false }
+      }, [rpc])
+
+      /* 卡片上能选的模型 = 设置页勾选过的图像模型（按供应商）。
+         一次性取回来，不按卡片去问 —— 画布上开十张卡片不该发十次请求。
+         外面预加载了就先用（宿主/测试可以喂，省一次往返）。 */
+      const GEN_KINDS = [['image', '图片'], ['video', '视频'], ['audio', '音频']]
+      const GEN_KIND_LABEL = { image: '生图', video: '生视频', audio: '生音频' }
+      const [modelChoices, setModelChoices] = useState(props.modelChoices || [])
+      useEffect(() => {
+        if (!rpc) return
+        let alive = true
+        ;(async () => {
+          try {
+            const d = await call(rpc, 'config', {})
+            const cf = d && d.config
+            if (!alive || !cf) return
+            const list = []
+            const reg2 = cf.registry || {}
+            Object.keys(cf.providers || {}).forEach((pid) => {
+              const p = cf.providers[pid] || {}
+              const cat = p.catalog || { items: [] }
+              const label = (reg2[pid] || {}).label || pid
+              ;(cat.items || []).forEach((it) => {
+                // 三类都收：卡片上切到「视频」时要用视频模型。
+                // unknown 归到图片那类 —— 判不出来的多半是生图模型，
+                // 而"没得选"比"选错了再报错"更让人困惑。
+                if (it.on) {
+                  // 价格一起带上：卡片上要显示"这一下大概多少钱"。
+                  const meta = cat.priceMeta || {}
+                  list.push({ pid, id: it.id, label,
+                              kind: it.kind === 'unknown' ? 'image' : it.kind,
+                              price: typeof it.price === 'number' ? it.price : null,
+                              priceFrom: !!it.priceFrom,
+                              currency: meta.currency || 'USD' })
+                }
+              })
+            })
+            setModelChoices(list)
+          } catch { /* 读不到就只显示"跟随设置"，不生图以外的错 */ }
         })()
         return () => { alive = false }
       }, [rpc])
@@ -2051,6 +2149,50 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /* ══ 发请求前的预览 ══
+
+         为什么要有：按次计费，点下去就花钱；而"这次到底发什么"（参考图位次、
+         最终提示词、模型、参数）在点之前是看不见的。今天误花过一笔，就是
+         "不知道代价就发了"。
+
+         内容全部由后端算（genPrep 现在顺带回一份 preview）：参考图顺序和价格
+         都在后端，前端拼出来必然分叉。 */
+      const openPreview = async (n) => {
+        if (!n || !n.id) return
+        setPrev({ nodeId: n.id, loading: true, data: null, error: '' })
+        try {
+          const r = await call(rpc, 'genPrep', { pid, nodeId: n.id })
+          // genPrep 在"没连参考图"时回 ok:false + noRefs —— 那不是错误，能预览
+          if (r && (r.ok || r.noRefs) && r.preview) {
+            setPrev({ nodeId: n.id, loading: false, data: r.preview, error: '' })
+          } else {
+            setPrev({
+              nodeId: n.id, loading: false, data: null,
+              error: String((r && r.error) || '算不出这次要发什么'),
+            })
+          }
+        } catch (e) {
+          setPrev({ nodeId: n.id, loading: false, data: null,
+                    error: String(e?.message || e) })
+        }
+      }
+
+      /* 这一下大概多少钱：单价 × 张数。没价就如实说"未公开"，不估算。 */
+      const costText = (c, kind) => {
+        const ofKind = modelChoices.filter((o) => (o.kind || 'image') === kind)
+        const pick = c.model
+          ? modelChoices.find((o) => o.pid === (c.provider || '') && o.id === c.model)
+          : ofKind[0]
+        if (!pick || typeof pick.price !== 'number') return ''
+        const n = Math.max(1, Number(c.n) || 1)
+        const cur = pick.currency === 'CNY' ? '¥' : '$'
+        const per = Number(pick.price.toFixed(4))
+        const total = Number((pick.price * n).toFixed(4))
+        return n > 1
+          ? `≈ ${cur}${total}（${cur}${per} × ${n}${pick.priceFrom ? ' 起' : ''}）`
+          : `≈ ${cur}${per}${pick.priceFrom ? ' 起' : ''}`
+      }
+
       /* ══ 批量导入本地图片 ══
 
          为什么不靠拖拽：DSH 在 document 上装了全页拖放（显示"文件或图片拖动到
@@ -2590,15 +2732,58 @@ window.__ModuleLoader__.load({
       /* 生图卡片的内容：标题 / 提示词 / 参数 / 生成按钮 / 状态 */
       const renderGen = (n) => {
         const c = n.cfg || {}
+        /* 这张卡片这次要出什么。**是数据不是类型**（ADR-0009）：
+           同一张「生图卡片」，kind 一改就变成视频卡 / 音频卡 ——
+           不新增节点类型，画布只多一排小标签。 */
+        const kind = c.kind || 'image'
         const refs = (edges || []).filter(e => e.to === n.id).length
         const st = genBusy[n.id] || ''
         const busy = st.indexOf('生成中') === 0
+        /* 卡片上那只模型是不是**别的类型**的（老卡片从图片切过来、或改过分类）。
+           是的话：标题里不冒它的名字、下拉里也不列它 —— 只给一个「类型不符」让人一键清掉。 */
+        const curEntry = c.model
+          ? modelChoices.find((o) => o.pid === (c.provider || '') && o.id === c.model)
+          : null
+        const wrongKind = !!(curEntry && (curEntry.kind || 'image') !== kind)
         return h('div', { className: 'yc-gen' },
           h('div', { className: 'hd', style: { cursor: 'move' } },
-            h('b', null, '生图'),
-            h('span', null, c.model || '跟随设置'),
+            h('b', null, GEN_KIND_LABEL[kind] || '生图'),
+            h('span', { title: wrongKind ? '卡片上原来是 ' + c.model + '，不属于这一类' : '' },
+              wrongKind ? '类型不符' : (c.model || '跟随设置')),
             h('span', { className: 'sp' }),
             h('span', { title: '连进来的参考图张数' }, refs + ' 参考')),
+          // 类型：图片 / 视频 / 音频。改它会换掉下面能选的模型和参数。
+          h('div', {
+            className: 'tabs',
+            style: {
+              display: 'flex', gap: 3, padding: '4px 6px 0',
+              flex: '0 0 auto',
+            },
+            onMouseDown: (e) => e.stopPropagation(),
+          }, GEN_KINDS.map(([k, label]) => h('div', {
+            key: k,
+            title: '这次要出' + label,
+            onClick: (e) => {
+              e.stopPropagation()
+              if (k === kind) return
+              // 换类型时把不相关的参数清掉，免得"视频卡带着 2K 分辨率"这种脏数据。
+              // **模型也要清**：图片模型留在视频卡上，下拉里就会冒出一只
+              // 「图片模型」——用户看到的第一反应是"这里不该有它"。
+              updateGen(n.id, {
+                kind: k,
+                model: '',
+                provider: '',
+                resolution: k === 'video' ? '720p' : (k === 'image' ? '2K' : ''),
+                size: k === 'video' ? 'adaptive' : (k === 'image' ? (c.size || 'auto') : ''),
+              })
+            },
+            style: {
+              padding: '2px 8px', borderRadius: 9, fontSize: 10, cursor: 'pointer',
+              background: k === kind ? 'rgba(77,159,255,.22)' : 'rgba(255,255,255,.05)',
+              color: k === kind ? '#9cc8ff' : '#8b9199',
+              fontWeight: k === kind ? 600 : 400,
+            },
+          }, label))),
           h('textarea', {
             value: c.prompt || '',
             placeholder: '写提示词。\n左边连进来的图会当参考图一起发。',
@@ -2606,24 +2791,124 @@ window.__ModuleLoader__.load({
             onMouseDown: (e) => e.stopPropagation(),
             onChange: (e) => updateGen(n.id, { prompt: e.target.value }),
           }),
+          /* 发请求前的一行：看一眼 + 这一下多少钱。
+             钱放在这里而不是"生成"按钮上，是因为按钮太窄；而且按次计费的东西，
+             代价应该和参数在同一行被读到。 */
+          h('div', {
+            style: {
+              display: 'flex', alignItems: 'center', gap: 6, padding: '0 6px 4px',
+              flex: '0 0 auto', fontSize: 9.5,
+            },
+            onMouseDown: (e) => e.stopPropagation(),
+          },
+            h('button', {
+              title: '发请求前看一眼：参考图位次 / 最终提示词 / 参数 / 这次大概花多少',
+              onMouseDown: (e) => e.stopPropagation(),
+              onClick: (e) => { e.stopPropagation(); openPreview(n) },
+              style: {
+                font: 'inherit', fontSize: 9.5, padding: '1px 7px', borderRadius: 8,
+                cursor: 'pointer', flex: '0 0 auto',
+                background: 'rgba(77,159,255,.14)', color: '#9cc8ff',
+                border: '1px solid rgba(77,159,255,.4)',
+              },
+            }, '预览'),
+            h('span', {
+              title: costText(c, kind)
+                ? '按站内价目估的（按次计费），实际以账单为准'
+                : '这家没公开这只模型的单价 —— 不是 0，是不知道',
+              style: {
+                color: costText(c, kind) ? '#8b9199' : '#5c626b',
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              },
+            }, costText(c, kind) || '单价未公开')),
           h('div', { className: 'ft', onMouseDown: (e) => e.stopPropagation() },
-            // 比例：选项在卡片上选，不写死在代码里。
-            // 传 'auto' 时由模型自己决定 —— 多角色横排用它最稳。
-            h('select', {
-              value: c.size || 'auto',
-              title: '输出比例（auto = 让模型按内容定）',
+            // 模型：只列设置页勾选过的、**这一类**的模型。
+            // 「跟随设置」= 用当前供应商的默认模型 —— 老行为，一个字段都不改。
+            (() => {
+              const ofKind = modelChoices.filter((o) => (o.kind || 'image') === kind)
+              if (!ofKind.length) {
+                return h('span', {
+                  style: { fontSize: 10, color: '#c98a2e' },
+                  title: '去设置 → 生图供应商 → 拉取模型，把这类模型勾上',
+                }, '没勾选' + (GEN_KIND_LABEL[kind] || '') + '模型')
+              }
+              const curPid = c.provider || ''
+              const cur = c.model ? curPid + '|' + c.model : ''
+              const known = ofKind.some((o) => o.pid === curPid && o.id === c.model)
+              // 同类、但已经被取消勾选了：仍然如实显示（否则像没选过，那是骗人）
+              // 跨类型的那只由外层 wrongKind 处理，**不进这个下拉**。
+              const extra = (cur && !known && !wrongKind)
+                ? [h('option', { key: cur, value: cur }, c.model + '（已不在勾选里）')]
+                : []
+              const pick = h('select', {
+                key: 'm',
+                // 类型不符时**显示「跟随设置」**，不让那只错类的模型出现在下拉里
+                value: wrongKind ? '' : cur,
+                title: '模型（只列设置里勾选的' + (GEN_KIND_LABEL[kind] || '') + '模型）',
+                onMouseDown: (e) => e.stopPropagation(),
+                onChange: (e) => {
+                  const v = e.target.value
+                  if (!v) { updateGen(n.id, { model: '', provider: '' }); return }
+                  const k = v.split('|')
+                  // 模型名里可能带 | —— 只把第一段当供应商
+                  updateGen(n.id, { provider: k[0], model: k.slice(1).join('|') })
+                },
+              }, [h('option', { key: '', value: '' }, '跟随设置')].concat(extra,
+                ofKind.map((o) => h('option', {
+                  key: o.pid + '|' + o.id, value: o.pid + '|' + o.id,
+                }, ofKind.length > 1 ? o.label + ' · ' + o.id : o.id))))
+              if (!wrongKind) return pick
+              return h('span', {
+                key: 'm2',
+                style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 },
+              },
+                pick,
+                h('button', {
+                  title: `卡片上原来是「${c.model}」，它不属于${GEN_KIND_LABEL[kind] || '这一类'}。`
+                    + '点一下清掉，回到「跟随设置」。',
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onClick: (e) => {
+                    e.stopPropagation()
+                    updateGen(n.id, { model: '', provider: '' })
+                  },
+                  style: {
+                    font: 'inherit', fontSize: 9.5, padding: '1px 6px',
+                    borderRadius: 8, cursor: 'pointer', flex: '0 0 auto',
+                    background: 'rgba(242,185,84,.16)', color: '#f2b954',
+                    border: '1px solid rgba(242,185,84,.45)',
+                  },
+                }, '类型不符'))
+            })(),
+            // 比例：图片和视频都要。视频这家的 'adaptive' 就是"让模型按内容定"。
+            kind === 'audio' ? null : h('select', {
+              value: c.size || (kind === 'video' ? 'adaptive' : 'auto'),
+              title: '输出比例',
               onMouseDown: (e) => e.stopPropagation(),
               onChange: (e) => updateGen(n.id, { size: e.target.value }),
-            }, ['auto', '21:9', '16:9', '3:2', '4:3', '5:4', '1:1',
-                '4:5', '3:4', '2:3', '9:16'].map((r) =>
-                  h('option', { key: r, value: r }, r === 'auto' ? '自动' : r))),
-            h('select', {
-              value: c.resolution || '2K',
+            }, (kind === 'video'
+              ? ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
+              : ['auto', '21:9', '16:9', '3:2', '4:3', '5:4', '1:1',
+                 '4:5', '3:4', '2:3', '9:16']
+            ).map((r) => h('option', { key: r, value: r },
+              r === 'auto' ? '自动' : r === 'adaptive' ? '自适应' : r))),
+            // 分辨率档位：图片大写（1K/2K/4K），视频小写（480p…4k）。两套不能混。
+            kind === 'audio' ? null : h('select', {
+              value: c.resolution || (kind === 'video' ? '720p' : '2K'),
               title: '分辨率档位（越高越清楚也越贵）',
               onMouseDown: (e) => e.stopPropagation(),
               onChange: (e) => updateGen(n.id, { resolution: e.target.value }),
-            }, ['1K', '2K', '4K'].map((r) =>
-                h('option', { key: r, value: r }, r))),
+            }, (kind === 'video'
+              ? ['480p', '720p', '1080p', '4k']
+              : ['1K', '2K', '4K']
+            ).map((r) => h('option', { key: r, value: r }, r))),
+            // 视频/音频要时长：-1 = 让模型自己定（这家的写法）
+            (kind === 'image') ? null : h('select', {
+              value: String(c.duration || '-1'),
+              title: '时长（自动 = 由模型决定）',
+              onMouseDown: (e) => e.stopPropagation(),
+              onChange: (e) => updateGen(n.id, { duration: e.target.value }),
+            }, ['-1', '4', '5', '6', '8', '10', '12', '15', '20', '30'].map((r) =>
+                h('option', { key: r, value: r }, r === '-1' ? '自动' : r + 's'))),
             c.n > 1 ? h('span', null, `×${c.n}`) : null,
             h('span', { className: 'sp' }),
             h('button', {
@@ -2636,6 +2921,147 @@ window.__ModuleLoader__.load({
             title: st,
           }, st) : null
         )
+      }
+
+      /* ══ 预览面板（发请求前）══
+         内容全来自后端 genPrep 的 preview：这一块不自己算，免得和后端分叉。 */
+      const renderPreview = () => {
+        if (!prev) return null
+        const d = prev.data || {}
+        const kindLabel = (GEN_KINDS.find((k) => k[0] === d.kind) || [])[1] || d.kind
+        const cur = d.estimate && d.estimate.currency === 'CNY' ? '¥' : '$'
+        const money = d.estimate
+          ? `${cur}${d.estimate.total}`
+            + (d.estimate.n > 1 ? `（${cur}${d.estimate.perCall} × ${d.estimate.n}）` : '')
+            + (d.estimate.from ? ' · 取变体最低价' : '')
+            + ` / ${d.estimate.unit}`
+          : '这家没公开这只模型的单价（不是 0，是不知道）'
+
+        const line = (label, value) => h('div', {
+          key: label,
+          style: { display: 'flex', gap: 8, padding: '2px 0', fontSize: 11 },
+        },
+          h('span', { style: { color: '#7d848e', width: 62, flex: '0 0 auto' } }, label),
+          h('span', {
+            style: { color: '#d6d9de', flex: 1, minWidth: 0, wordBreak: 'break-all' },
+          }, value))
+
+        const params = [d.size ? d.size : '比例随模型',
+                        d.resolution || '', d.duration && d.duration !== '-1'
+                          ? d.duration + 's' : (d.duration ? '时长自动' : ''),
+                        '×' + (d.n || 1)].filter(Boolean).join(' · ')
+
+        const node = h('div', {
+          style: {
+            position: 'fixed', inset: 0, zIndex: 70, background: 'rgba(0,0,0,.72)',
+            display: 'grid', placeItems: 'center', padding: 20, boxSizing: 'border-box',
+          },
+          onClick: (e) => { if (e.target === e.currentTarget) setPrev(null) },
+        },
+          h('div', {
+            style: {
+              width: 'min(620px,94vw)', maxHeight: '86vh', display: 'flex',
+              flexDirection: 'column', background: '#14161a',
+              border: '1px solid rgba(255,255,255,.12)', borderRadius: 12,
+              overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,.7)',
+            },
+          },
+            h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '10px 13px',
+                borderBottom: '1px solid rgba(255,255,255,.08)', flex: '0 0 auto',
+              },
+            },
+              h('b', { style: { fontSize: 13, color: '#e8e9ec' } }, '这次要发什么'),
+              h('span', { style: { fontSize: 10.5, color: '#7d848e' } }, '发出去之前先看一眼'),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                onClick: () => setPrev(null),
+                style: {
+                  font: 'inherit', fontSize: 11, padding: '2px 10px', borderRadius: 6,
+                  cursor: 'pointer', background: 'transparent', color: '#8b9199',
+                  border: '1px solid rgba(255,255,255,.14)',
+                },
+              }, '关闭')),
+
+            h('div', {
+              style: { flex: 1, overflow: 'auto', minHeight: 0, padding: '10px 13px' },
+            },
+              prev.loading
+                ? h('div', {
+                  style: { padding: 20, textAlign: 'center', fontSize: 11.5, color: '#7d848e' },
+                }, '算一下…')
+                : prev.error
+                  ? h('div', {
+                    style: { padding: 12, fontSize: 11.5, color: '#ff9ca1', lineHeight: 1.8 },
+                  }, prev.error)
+                  : h('div', null,
+                    line('类型', kindLabel),
+                    line('模型', d.model || '（跟随设置，但没勾同类模型）'),
+                    line('供应商', d.provider || ''),
+                    line('参数', params),
+                    line('参考图', (d.refs || []).length
+                      ? (d.refs || []).map((r) => `图片${r.order} = ${r.name}`).join('\n')
+                      : '无（纯文生图）'),
+                    line('花费', money),
+                    d.note ? h('div', {
+                      style: {
+                        marginTop: 6, padding: '6px 9px', borderRadius: 7,
+                        background: 'rgba(242,185,84,.1)', color: '#f2b954',
+                        border: '1px solid rgba(242,185,84,.35)',
+                        fontSize: 10.5, lineHeight: 1.8,
+                      },
+                    }, d.note) : null,
+
+                    h('div', {
+                      style: {
+                        marginTop: 10, fontSize: 10.5, color: '#7d848e',
+                      },
+                    }, `提示词全文（${d.promptLength || 0} 字）`),
+                    h('pre', {
+                      style: {
+                        margin: '4px 0 0', padding: '8px 10px', borderRadius: 8,
+                        background: 'rgba(0,0,0,.35)',
+                        border: '1px solid rgba(255,255,255,.08)',
+                        color: '#cfd4da', fontSize: 11, lineHeight: 1.7,
+                        whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                        maxHeight: '38vh', overflow: 'auto',
+                      },
+                    }, d.prompt || ''))),
+
+            h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '10px 13px',
+                borderTop: '1px solid rgba(255,255,255,.08)', flex: '0 0 auto',
+              },
+            },
+              h('span', { style: { fontSize: 10, color: '#5c626b' } },
+                d.mock ? '当前是 MOCK：不会真花钱' : '真跑：会按上面那个价格扣费'),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                onClick: () => setPrev(null),
+                style: {
+                  font: 'inherit', fontSize: 11, padding: '3px 12px', borderRadius: 6,
+                  cursor: 'pointer', background: 'transparent', color: '#8b9199',
+                  border: '1px solid rgba(255,255,255,.14)',
+                },
+              }, '取消'),
+              h('button', {
+                onClick: () => {
+                  const node2 = (nodes || []).find((x) => x.id === prev.nodeId)
+                  setPrev(null)
+                  if (node2) runGen(node2)
+                },
+                style: {
+                  font: 'inherit', fontSize: 11, padding: '3px 12px', borderRadius: 6,
+                  cursor: 'pointer', background: 'rgba(77,159,255,.9)', color: '#fff',
+                  border: '1px solid rgba(77,159,255,.9)',
+                },
+              }, '就按这个生成'))))
+
+        return (createPortal && typeof document !== 'undefined' && document.body)
+          ? createPortal(node, document.body)
+          : node
       }
 
       /* 工作台卡片：只说三件事 —— 这是干什么的、连进来没有、运行按钮。
@@ -2746,13 +3172,16 @@ window.__ModuleLoader__.load({
                   }))
           }
           /* 还没播：视频用**首帧封面**当卡片画面（截过一次就存盘，下次直接有）。
-             没有封面就先给占位 + 播放按钮。 */
+             没有封面就先给占位 + 播放按钮。
+
+             有封面时**不画文件名**：字压在画面上看不清，也没人靠它认卡片
+             （节点名在角标里）。剩下的就是右下角一个圆键 —— 唯一要点的东西。 */
           const poster = media === 'video' ? srcs[n.path] : null
           return h('div', { className: 'yc-media ' + media + (poster ? ' hasposter' : '') },
             poster ? h('img', { className: 'poster', src: poster, alt: '' }) : null,
-            h('div', { className: 'ic' }, media === 'video' ? '▶' : '♪'),
-            h('div', { className: 'nm2' }, esc(name)),
-            h('div', { className: 'ext' }, ext),
+            poster ? null : h('div', { className: 'ic' }, media === 'video' ? '▶' : '♪'),
+            poster ? null : h('div', { className: 'nm2' }, esc(name)),
+            poster ? null : h('div', { className: 'ext' }, ext),
             play.err
               ? h('div', { className: 'tip2 err', title: play.err }, '打不开')
               : h('button', {
@@ -2761,7 +3190,9 @@ window.__ModuleLoader__.load({
                   title: '在这里直接播放',
                   onMouseDown: (e) => e.stopPropagation(),
                   onClick: (e) => { e.stopPropagation(); playMedia(n) },
-                }, play.loading ? '读取中…' : (media === 'video' ? '▶ 播放' : '♪ 播放')))
+                }, play.loading ? '…'
+                  : poster ? '▶'
+                    : (media === 'video' ? '▶ 播放' : '♪ 播放')))
         }
 
         // 普通文件
@@ -3316,6 +3747,9 @@ window.__ModuleLoader__.load({
           },
         }) : null,
 
+        /* 发请求前的预览（fixed 弹层，自己算不着后端的数据） */
+        renderPreview(),
+
         pickerOpen ? h('div', { className: 'yc-pick' },
           h('div', { className: 'box' },
             h('div', { className: 'hd' },
@@ -3396,15 +3830,16 @@ window.__ModuleLoader__.load({
 
     return Canvas
     }
-
+/* 50 · 常驻入口按钮 + 错误边界。 */
     /* ---------- 常驻入口按钮（输入框旁） ---------- */
-    // 右侧栏标签页被关掉后，用户就找不回来了。这个按钮永远在，点一下就重开。
+    // 右侧栏标签页被关掉后，用户就找不回来了。这个按钮永远在，点一下开/关：
+    // 已显示着游绘时点它 = 收起右边栏；没显示时点它 = 打开并切到游绘。
     function DockButton(props) {
       ensureCss()
       const [hover, setHover] = useState(false)
       return h('button', {
         type: 'button',
-        title: '打开游绘：画布 / 风格码',
+        title: '打开 / 关闭游绘：画布 / 风格码',
         onClick: () => props.onOpen(),
         onMouseEnter: () => setHover(true),
         onMouseLeave: () => setHover(false),
@@ -3473,7 +3908,7 @@ window.__ModuleLoader__.load({
         return this.props.children
       }
     }
-
+/* 60 · 共享 UI 件与主题变量（T / Btn / Tag / Sect / Empty）。 */
     /* ══════════════════════════════════════════════════════════
        工作室 —— 首页（项目）/ 画布 / 设置
        ══════════════════════════════════════════════════════════
@@ -3604,7 +4039,7 @@ window.__ModuleLoader__.load({
         action ? h('div', { style: { marginTop: 12 } }, action) : null)
     }
     T.line1_ = () => T.line
-
+/* 70 · 首页：项目列表。 */
     /* ---------------- 工作室 ---------------- */
     function Studio(props) {
       ensureCss()
@@ -3755,7 +4190,7 @@ window.__ModuleLoader__.load({
       if (view === 'settings') {
         return h(Boundary, null,
           h(SettingsView, {
-            rpc, rootRef,
+            rpc, rootRef, pickDir: props.pickDir,
             onBack: () => { setView('home'); loadProjects() },
           }))
       }
@@ -3817,7 +4252,7 @@ window.__ModuleLoader__.load({
                     onDelete: () => delProject(p),
                   })))))
     }
-
+/* 71 · 项目卡片（封面 / 打开 / 删除）。 */
     /* ---------------- 项目卡片 ---------------- */
     function ProjectCard({ p, covers, onOpen, onDelete }) {
       const [hover, setHover] = useState(false)
@@ -3894,6 +4329,7 @@ window.__ModuleLoader__.load({
             }, '删除'))))
     }
 
+/* 80 · 素材库：跨项目看所有素材、改判定、删除。 */
     /* ---------------- 素材库 ----------------
 
        素材是**独立于项目**的东西：一份图 + 同名档案件，可以在多个项目里被引用。
@@ -4205,6 +4641,7 @@ window.__ModuleLoader__.load({
         ))
     }
 
+/* 81 · 回收站 + 内嵌提示 + 相对路径工具。 */
     /* ---------------- 回收站 ---------------- */
     function TrashView(props) {
       ensureCss()
@@ -4313,6 +4750,7 @@ window.__ModuleLoader__.load({
       return String(p).replace(/^\/+/, '')
     }
 
+/* 90 · 设置页：分类菜单 / 生图供应商 / 模型目录与价格 / 对话模型 / 高级。 */
     /* ---------------- 设置 ---------------- */
     /* ══════════════════════════════════════════════════════
        设置 —— 左侧分类菜单 + 右侧卡片
@@ -4333,6 +4771,25 @@ window.__ModuleLoader__.load({
       const [cat, setCat] = useState('overview')    // overview|image|chat|advanced
       const [selPid, setSelPid] = useState('')      // 正在编辑的供应商
       const [wide, setWide] = useState(false)       // 容器够宽 → 左侧竖菜单
+      /* 存储与迁移：
+         st      = { loading, data, error } 存储位置 + 用量
+         stDlg   = null | { mode:'change'|'import', path, copy, file, target, busy, error, progress }
+         stBusy  = '' | 'export'
+         stMsg   = 操作成功后的一句话
+         stExport= null | { file, size, files, projects }
+         stExportDir = '' = 默认 <存储位置>/exports；选了文件夹就是它 */
+      const [st, setSt] = useState(null)
+      const [stDlg, setStDlg] = useState(null)
+      const [stBusy, setStBusy] = useState('')
+      const [stMsg, setStMsg] = useState('')
+      const [stExport, setStExport] = useState(null)
+      const [stExportDir, setStExportDir] = useState('')
+      /* 环境体检：{ loading, data, error }。null = 还没检过。
+         放在 pk 前面（测试按"最后一个 null"找 pk 的草稿状态）。 */
+      const [env, setEnv] = useState(null)
+      /* 模型选择器：null = 关着。开着时是一份**草稿目录**，
+         点「完成」才落盘 —— 勾到一半关掉窗口不该改配置。 */
+      const [pk, setPk] = useState(null)
 
       const wrapRef = useRef(null)
       useEffect(() => {
@@ -4365,6 +4822,179 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { load() }, [load])
 
+      /* 环境体检：只读，不装东西、不改配置、不联网。
+         切到「高级」就自动跑一次；结果缓存着，想重看就点「重新检查」。 */
+      const runEnv = useCallback(async () => {
+        setEnv({ loading: true, data: null, error: '' })
+        try {
+          const d = await call(rpc, 'envCheck', {})
+          if (!d?.ok) throw new Error(d?.error || '体检没跑成')
+          setEnv({ loading: false, data: d, error: '' })
+        } catch (e) {
+          setEnv({ loading: false, data: null, error: String(e?.message || e) })
+        }
+      }, [rpc])
+
+      useEffect(() => {
+        if (cat !== 'advanced') return
+        if (env) return                      // 已有结果 / 正在跑，不重复
+        runEnv()
+      }, [cat, env, runEnv])
+
+      /* ══ 存储位置 / 备份迁移 ══
+         位置在哪由 Node 半边算（指针文件 / 老位置 / 默认），用量由 Python 算。
+         切位置是两个动作一件事：复制（可选）→ 写指针；失败了指针不动。 */
+      const loadStorage = useCallback(async () => {
+        setSt({ loading: true, data: null, error: '' })
+        try {
+          const d = await call(rpc, 'storageInfo', {})
+          if (!d?.ok) throw new Error(d?.error || '读不到存储信息')
+          setSt({ loading: false, data: d, error: '' })
+        } catch (e) {
+          setSt({ loading: false, data: null, error: String(e?.message || e) })
+        }
+      }, [rpc])
+
+      useEffect(() => {
+        if (cat !== 'storage') return
+        if (st) return
+        loadStorage()
+      }, [cat, st, loadStorage])
+
+      /* 切换/导入成功之后：c / env / models / draft 都是旧位置的东西，全部重来 */
+      const afterStorageSwitch = async (info) => {
+        setSt({ loading: false, data: info, error: '' })
+        setStDlg(null)
+        setModels({}); setDraft({}); setPk(null); setEnv(null); setSelPid('')
+        try { await load() } catch { /* 读不到新位置的配置也先把位置显示对 */ }
+      }
+
+      /* 选文件夹：用 DSH 官方的系统文件夹选择器（props.pickDir 来自 apply 里的 remote）。
+         选到就填进对话框 / 导出目录；取消什么都不做；没有选择器就提示手填。 */
+      const pickFolder = async (where) => {
+        const pick = props.pickDir
+        if (typeof pick !== 'function') {
+          const msg = '这个宿主没有文件夹选择器 —— 请直接填路径'
+          setStDlg((k) => (k ? { ...k, error: msg } : k))
+          setErr(msg)
+          return
+        }
+        const r = await pick()
+        if (!r || r.ok === false) {
+          const msg = String((r && r.error) || '选择文件夹失败')
+          setStDlg((k) => (k ? { ...k, error: msg } : k))
+          setErr(msg)
+          return
+        }
+        if (!r.path) return                                  // 取消
+        if (where === 'export') { setStExportDir(r.path); return }
+        setStDlg((k) => (k ? {
+          ...k,
+          ...(where === 'change' ? { path: r.path } : { target: r.path }),
+          error: '',
+        } : k))
+      }
+
+      const openFolder = async (path) => {
+        try {
+          const r = await call(rpc, 'openPath', { path })
+          if (!r?.ok) throw new Error(r?.error || '打不开文件夹')
+        } catch (e) { setErr(String(e?.message || e)) }
+      }
+
+      const fileToB64 = (blob) => new Promise((res, rej) => {
+        const fr = new FileReader()
+        fr.onload = () => {
+          const s = String(fr.result || '')
+          const i = s.indexOf(',')
+          res(i >= 0 ? s.slice(i + 1) : '')
+        }
+        fr.onerror = () => rej(new Error('读取文件失败'))
+        fr.readAsDataURL(blob)
+      })
+
+      /* 浏览器「选文件」拿到的是内容不是路径 —— 分片上传到 <root>/imports，
+         后端校验 zip 后按原导入流程解压。分片 2MB，远小于桥的单行上限。 */
+      const uploadBackup = async (file, onProgress) => {
+        const uploadId = 'u' + Date.now().toString(36)
+          + Math.random().toString(36).slice(2, 10)
+        const CHUNK = 2 * 1024 * 1024
+        if (!file.size) throw new Error('备份文件是空的')
+        const total = Math.max(1, Math.ceil(file.size / CHUNK))
+        for (let i = 0; i < total; i++) {
+          const b64 = await fileToB64(file.slice(i * CHUNK, (i + 1) * CHUNK))
+          const r = await call(rpc, 'backupUploadChunk', {
+            uploadId, first: i === 0, dataBase64: b64,
+          })
+          if (!r?.ok) throw new Error(r?.error || '上传分片失败')
+          if (onProgress) onProgress(Math.round(((i + 1) / total) * 100))
+        }
+        const fin = await call(rpc, 'backupUploadFinish', { uploadId })
+        if (!fin?.ok) throw new Error(fin?.error || '上传失败')
+        return fin
+      }
+
+      const doStorageChange = async (path, copy) => {
+        const info = st && st.data
+        const target = String(path || '').trim() || (info && info.defaultRoot) || ''
+        setStDlg((k) => (k ? { ...k, busy: true, error: '' } : k))
+        try {
+          const r = await call(rpc, 'storageChange', { path: target, copy: !!copy })
+          if (!r?.ok) {
+            throw new Error(String(r?.error || '切换失败')
+              + (r?.hint ? '。' + r.hint : ''))
+          }
+          await afterStorageSwitch(r)
+          setStMsg(copy
+            ? '已把当前数据复制到新位置并切过去（旧位置的文件还保留着，确认没问题后可自己删）'
+            : '已切换到新位置（没有复制任何数据）')
+        } catch (e) {
+          setStDlg((k) => (k ? { ...k, busy: false, error: String(e?.message || e) } : k))
+        }
+      }
+
+      const doStorageImport = async () => {
+        const dlg = stDlg
+        if (!dlg) return
+        if (!dlg.file) {
+          setStDlg((k) => (k ? { ...k, error: '先选一个备份文件（.zip）' } : k))
+          return
+        }
+        if (!String(dlg.target || '').trim()) {
+          setStDlg((k) => (k ? { ...k, error: '先选一个要导入到的空文件夹' } : k))
+          return
+        }
+        setStDlg((k) => (k ? { ...k, busy: true, error: '', progress: 0 } : k))
+        try {
+          const up = await uploadBackup(dlg.file, (pct) =>
+            setStDlg((k) => (k ? { ...k, progress: pct } : k)))
+          const r = await call(rpc, 'backupImport', {
+            zipPath: up.path, target: dlg.target,
+          })
+          if (!r?.ok) {
+            throw new Error(String(r?.error || '导入失败')
+              + (r?.hint ? '。' + r.hint : ''))
+          }
+          const imp = r.imported || {}
+          await afterStorageSwitch(r)
+          setStMsg(`已导入 ${imp.projects ?? 0} 个项目（${imp.files ?? 0} 个文件）`
+            + ` 到 ${imp.target || r.root}，存储位置已切到这里`)
+        } catch (e) {
+          setStDlg((k) => (k ? { ...k, busy: false, error: String(e?.message || e) } : k))
+        }
+      }
+
+      const doStorageExport = async () => {
+        if (stBusy) return
+        setStBusy('export'); setStMsg(''); setStExport(null); setErr('')
+        try {
+          const r = await call(rpc, 'backupExport', { dest: stExportDir || '' })
+          if (!r?.ok) throw new Error(r?.error || '导出失败')
+          setStExport(r)
+        } catch (e) { setErr(String(e?.message || e)) }
+        finally { setStBusy('') }
+      }
+
       const setField = (pid, field, v) =>
         setDraft((d) => ({ ...d, [pid]: { ...(d[pid] || {}), [field]: v } }))
 
@@ -4394,10 +5024,100 @@ window.__ModuleLoader__.load({
         finally { setSaving('') }
       }
 
-      /* 拉这个供应商的模型列表。拉不到不报错 —— 后端会退回「已知列表」，
-         所以拿到的可能是内置清单而不是真的从 API 拉的，source 字段说明了。 */
+      /* ---- 模型目录 ----
+         一个供应商的「能用哪些模型」是一份目录：{id, kind, on}。
+         kind = 图像/视频/音频/文本（可人工改，规则一定会猜错几个），
+         on = 勾没勾。只有勾了的模型才会出现在生图卡片上。
+         详见 ADR-0010。 */
+      const KIND_LABEL = {
+        image: '图像', video: '视频', audio: '音频', llm: '文本', unknown: '未分类',
+      }
+      const KIND_ORDER = ['image', 'video', 'audio', 'llm', 'unknown']
+
+      const provCat = (pid) => {
+        const p = (c?.providers || {})[pid] || {}
+        const cat = p.catalog
+        return (cat && cat.items)
+          ? cat
+          : { at: '', source: 'guessed', items: [], priceMeta: {} }
+      }
+
+      /* 价格怎么显示：站点价目是「按次」的（new-api 系给美元价，少数站按 ¥）。
+         查不到就是「—」—— 没价不乱填。 */
+      const priceText = (it, meta) => {
+        const p = typeof it.price === 'number' ? it.price : null
+        if (p === null) return '—'
+        const cur = (meta && meta.currency === 'CNY') ? '¥' : '$'
+        return cur + String(Number(p.toFixed(4))) + (it.priceFrom ? ' 起' : '')
+      }
+
+      /* 从已勾选里移除一只：这是明确的一次操作，立刻落盘，不用再点「完成」。 */
+      const removePicked = async (pid, id) => {
+        const cat = provCat(pid)
+        const items = cat.items.map((it) => ({
+          id: it.id, kind: it.kind, on: !!it.on && it.id !== id,
+          ...(it.price !== undefined
+            ? { price: it.price, priceFrom: !!it.priceFrom } : {}),
+        }))
+        setSaving('models'); setErr('')
+        try {
+          const d = await call(rpc, 'modelsSave', {
+            pid, items,
+            model: ((c?.providers || {})[pid] || {}).model || '',
+            priceMeta: cat.priceMeta || {},
+          })
+          if (!d?.ok) throw new Error(d?.error || '移除失败')
+          setC(d.config)
+        } catch (e) { setErr(String(e?.message || e)) }
+        finally { setSaving('') }
+      }
+
+      const openPicker = (pid) => {
+        const cat = provCat(pid)
+        setPk({
+          pid,
+          items: (cat.items || []).map((it) => ({ ...it })),
+          model: ((c?.providers || {})[pid] || {}).model || '',
+          tab: 'all',
+          q: '',
+        })
+        setErr('')
+      }
+
+      /* 把刚拉到的一批并进弹层：保住这个弹层里已经勾的、改过的分类，
+         只把新来的补进去 —— 重拉一次不该把人的选择清掉。 */
+      const mergeIntoPicker = (pid, items) => {
+        setPk((k) => {
+          const mine = {}
+          if (k && k.pid === pid) (k.items || []).forEach((it) => { mine[it.id] = it })
+          const seen = {}
+          const merged = items.map((it) => {
+            seen[it.id] = true
+            const old = mine[it.id]
+            return old ? { ...it, kind: old.kind, on: old.on } : it
+          })
+          // 上一次清单里有、这次没回来的（内置清单里有而 API 没有的模型，
+          // 或者网络只回了一半）：**不删**。删了等于把人的勾选悄悄弄丢。
+          Object.keys(mine).forEach((id) => {
+            if (!seen[id]) merged.push(mine[id])
+          })
+          return k && k.pid === pid ? { ...k, items: merged }
+            : {
+              pid, items: merged,
+              model: ((c?.providers || {})[pid] || {}).model || '',
+              tab: 'all', q: '',
+            }
+        })
+      }
+
+      /* 「拉取模型」= 打开清单 + 从 API 拿一遍，**一步**。
+         用户要的是「拉出来给我勾」，不是「先拉、再点一次选择」：
+         所以先把弹层打开（有上次的目录就立刻画出来，不让人盯空屏），
+         拉取在背后进行，回来再并进去。
+         拉不到也不报错 —— 后端会退回内置清单，source / error 说明情况。 */
       const pullModels = async (pid) => {
-        setModels((m) => ({ ...m, [pid]: { list: [], loading: true } }))
+        openPicker(pid)
+        setModels((m) => ({ ...m, [pid]: { ...(m[pid] || {}), loading: true } }))
         try {
           const d = await call(rpc, 'fetchModels', { pid })
           setModels((m) => ({
@@ -4406,14 +5126,94 @@ window.__ModuleLoader__.load({
               list: (d && d.models) || [],
               source: (d && d.source) || 'none',
               error: (d && d.error) || '',
+              fetchOk: !!(d && d.fetchOk),
+              priceMeta: (d && d.catalog && d.catalog.priceMeta) || {},
+              priceError: (d && d.priceError) || '',
               loading: false,
             },
           }))
+          const items = (d && d.catalog && d.catalog.items) || []
+          if (items.length) {
+            if (d.error) setErr(`${d.error}（下面这份是内置清单）`)
+            else setErr('')
+            mergeIntoPicker(pid, items)
+          } else {
+            // 拿到响应却没有目录 = 后端还是旧代码（不知道 catalog 这个字段）
+            setErr((d && d.error)
+              || '没拿到模型清单：后端可能还在跑旧代码 —— 关掉插件再打开一次')
+          }
         } catch (e) {
           setModels((m) => ({
             ...m, [pid]: { list: [], loading: false, error: String(e?.message || e) },
           }))
+          setErr(String(e?.message || e))
         }
+      }
+
+      /* 选择器里的三个动作：勾选、改分类、设默认。都只改草稿。 */
+      const pkToggle = (id) => setPk((k) => (!k ? k : {
+        ...k, items: k.items.map((it) => (it.id === id ? { ...it, on: !it.on } : it)),
+      }))
+      const pkKind = (id, kind) => setPk((k) => (!k ? k : {
+        ...k, items: k.items.map((it) => (it.id === id ? { ...it, kind } : it)),
+      }))
+      const pkDefault = (id) => setPk((k) => (!k ? k : { ...k, model: id }))
+
+      /* 在弹层里重拉：保住刚才勾的、改过的分类，只把新来的并进去 */
+      const pkPull = async () => {
+        const pid = pk && pk.pid
+        if (!pid) return
+        setModels((m) => ({ ...m, [pid]: { ...(m[pid] || {}), loading: true } }))
+        try {
+          const d = await call(rpc, 'fetchModels', { pid })
+          setModels((m) => ({
+            ...m,
+            [pid]: {
+              list: (d && d.models) || [],
+              source: (d && d.source) || 'none',
+              error: (d && d.error) || '',
+              fetchOk: !!(d && d.fetchOk),
+              priceMeta: (d && d.catalog && d.catalog.priceMeta) || {},
+              priceError: (d && d.priceError) || '',
+              loading: false,
+            },
+          }))
+          const items = (d && d.catalog && d.catalog.items) || []
+          if (!items.length) {
+            setErr((d && d.error)
+              || '没拿到模型清单：后端可能还在跑旧代码 —— 关掉插件再打开一次')
+            return
+          }
+          if (d.error) setErr(`${d.error}（下面这份是内置清单）`)
+          else setErr('')
+          mergeIntoPicker(pid, items)
+        } catch (e) {
+          setModels((m) => ({ ...m, [pid]: { ...(m[pid] || {}), loading: false } }))
+          setErr(String(e?.message || e))
+        }
+      }
+
+      const pkSave = async () => {
+        if (!pk) return
+        setSaving('models'); setErr('')
+        try {
+          const d = await call(rpc, 'modelsSave', {
+            pid: pk.pid,
+            items: (pk.items || []).map((it) => ({
+              id: it.id, kind: it.kind, on: !!it.on,
+              // 价格跟着目录一起存，回到设置页才看得见
+              ...(it.price !== undefined
+                ? { price: it.price, priceFrom: !!it.priceFrom } : {}),
+            })),
+            model: pk.model || '',
+            priceMeta: (models[pk.pid] || {}).priceMeta
+              || provCat(pk.pid).priceMeta || {},
+          })
+          if (!d?.ok) throw new Error(d?.error || '保存失败')
+          setC(d.config)
+          setPk(null)
+        } catch (e) { setErr(String(e?.message || e)) }
+        finally { setSaving('') }
       }
 
       const clearKey = async (pid) => {
@@ -4442,10 +5242,11 @@ window.__ModuleLoader__.load({
         { id: 'overview', label: '概览' },
         { id: 'image', label: '生图供应商', n: provs.length },
         { id: 'chat', label: '对话模型', n: 1 },
+        { id: 'storage', label: '存储与备份' },
         { id: 'advanced', label: '高级' },
       ]
 
-      const goCat = (id) => { setCat(id); setErr('') }
+      const goCat = (id) => { setCat(id); setErr(''); setStMsg('') }
       const openProvider = (pid) => { setCat('image'); setSelPid(pid); setErr('') }
 
       /* ---- 小部件 ---- */
@@ -4520,7 +5321,7 @@ window.__ModuleLoader__.load({
         const r = reg[pid] || {}
         const active = c.active === pid
         const FIELDS = [
-          { k: 'model', label: '模型', ph: '例如 midjourney / gpt-image-1', type: 'text' },
+          { k: 'model', label: '默认', ph: '模型名，可手填', type: 'text' },
           { k: 'key', label: 'key', ph: p.key_set ? '已配置（留空不改）' : '还没配', type: 'password' },
           { k: 'base', label: '地址', ph: '留空用默认', type: 'text' },
         ]
@@ -4546,45 +5347,80 @@ window.__ModuleLoader__.load({
 
           FIELDS.map((f) => field(pid, f, p)),
 
-          // 模型：拉取 + 点选。后端拉不到会退回内置清单，source 会说明来源。
+          // 模型目录：默认是哪个 + 勾了几个 + 一个入口。
+          // 只有一个入口是刻意的 —— 「拉取模型」本身就弹出分类清单让人勾，
+          // 不再多一步「选择模型」：那一步除了多一次点击什么也没解决。
           (() => {
             const m = models[pid] || {}
-            const list = m.list || []
-            const curModel = (draft[pid] || {}).model !== undefined
-              ? draft[pid].model : p.model
-            return h('div', { style: { marginBottom: 6 } },
+            const cat = provCat(pid)
+            const on = cat.items.filter((it) => it.on)
+            const cnt = {}
+            on.forEach((it) => { cnt[it.kind] = (cnt[it.kind] || 0) + 1 })
+            const summary = KIND_ORDER.filter((k) => cnt[k])
+              .map((k) => KIND_LABEL[k] + ' ' + cnt[k]).join(' · ')
+            return h('div', { style: { marginBottom: 8 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                h('label', {
+                  style: { fontSize: 10.5, color: T.fg3, width: 32, flex: '0 0 auto' },
+                }, '模型'),
+                on.length ? h(Tag, { tone: 'ok' }, '已勾选 ' + on.length)
+                          : h(Tag, { tone: 'warn' }, '一个都没勾'),
+                h('span', { style: { flex: 1 } }),
+                m.source === 'live' ? h(Tag, { tone: 'ok' }, 'API')
+                                    : m.source === 'known' ? h(Tag, { tone: 'warn' }, '内置')
+                                      : null),
+              summary ? h('div', {
+                style: { fontSize: 10, color: '#5c626b', marginTop: 3, lineHeight: 1.7 },
+              }, summary) : null,
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 } },
                 h(Btn, {
                   kind: 'ghost', size: 'sm', disabled: !!m.loading,
-                  title: '从这家 API 拉可用模型（拉不到会退回内置清单）',
+                  title: '拉出这家能用的所有模型，按类分组给你勾',
                   onClick: () => pullModels(pid),
                 }, m.loading ? '拉取中…' : '拉取模型'),
-                m.source === 'live'
-                  ? h(Tag, { tone: 'ok' }, 'API · ' + list.length)
-                  : m.source === 'known'
-                    ? h(Tag, { tone: 'warn' }, '内置 · ' + list.length)
-                    : null,
-                h('span', { style: { flex: 1 } })),
+                h('span', {
+                  style: { fontSize: 10, color: '#5c626b' },
+                }, on.length ? '只列勾选过的图像模型在卡片上' : '拉出来后勾选要用的模型')),
+              // 勾了哪些就地列出来，每行能移除 ——
+              // 只在弹层里看得见的话，用户回到设置页就不知道现在"用到的是哪几只"。
+              on.length ? h('div', {
+                style: {
+                  marginTop: 7, border: '1px solid ' + T.line, borderRadius: T.r2,
+                  overflow: 'hidden',
+                },
+              }, on.map((it, i) => h('div', {
+                key: it.id,
+                style: {
+                  display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px',
+                  borderBottom: i === on.length - 1 ? 'none' : '1px solid ' + T.line,
+                },
+              },
+                h('span', {
+                  title: it.id,
+                  style: {
+                    flex: 1, minWidth: 0, fontSize: 11, color: T.fg,
+                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                  },
+                }, it.id),
+                h('span', { style: { fontSize: 9.5, color: T.fg3, flex: '0 0 auto' } },
+                  KIND_LABEL[it.kind] || it.kind),
+                h('span', {
+                  title: it.price === undefined
+                    ? '这家没公开这个模型的价格'
+                    : ((cat.priceMeta || {}).currency === 'CNY' ? '人民币' : '美元') + ' / 次',
+                  style: {
+                    fontSize: 9.5, flex: '0 0 auto', minWidth: 50, textAlign: 'right',
+                    color: it.price === undefined ? '#5c626b' : T.fg2,
+                  },
+                }, priceText(it, cat.priceMeta)),
+                h(Btn, {
+                  kind: 'ghost', size: 'sm', disabled: saving === 'models',
+                  title: '从可用模型里移除（不动素材、不动已生成的图）',
+                  onClick: () => removePicked(pid, it.id),
+                }, '移除')))) : null,
               m.error ? h('div', {
                 style: { fontSize: 10, color: '#c98a2e', marginTop: 4, lineHeight: 1.7 },
-              }, m.error) : null,
-              list.length ? h('div', {
-                style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 },
-              }, list.map((name) => {
-                const on = curModel === name
-                return h('div', {
-                  key: name, onClick: () => setField(pid, 'model', name),
-                  title: name,
-                  style: {
-                    padding: '2px 7px', borderRadius: 10, cursor: 'pointer',
-                    fontSize: 9.5, maxWidth: '100%', overflow: 'hidden',
-                    textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    background: on ? 'rgba(77,159,255,.22)' : 'rgba(255,255,255,.06)',
-                    color: on ? '#9cc8ff' : T.fg3,
-                    border: '1px solid ' + (on ? 'rgba(77,159,255,.45)' : 'transparent'),
-                  },
-                }, name)
-              })) : null)
+              }, m.error) : null)
           })(),
 
           r.key_hint ? h('div', {
@@ -4628,6 +5464,435 @@ window.__ModuleLoader__.load({
           kind: mock ? 'danger' : 'ghost', size: 'sm', onClick: toggleMock,
         }, mock ? '关掉' : '打开'))
 
+      /* ---- 环境体检 ----
+         一条一行：状态点 / 名称 / 现在是什么 / 该做什么。
+         「不改东西」是刻意的：体检只负责把话说清楚，修不修由人决定。 */
+      const envBox = () => {
+        const ENV_LABEL = { ok: '通过', warn: '注意', fail: '不通' }
+        const ENV_COLOR = { ok: '#3ddc97', warn: '#f2b954', fail: '#ff9ca1' }
+        const head = (right) => h('div', {
+          style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 },
+        },
+          h('span', { style: { fontSize: 12, fontWeight: 600, color: T.fg } }, '环境体检'),
+          h('span', { style: { flex: 1 } }),
+          right)
+
+        if (!env) {
+          return h('div', null,
+            head(h(Btn, {
+              kind: 'ghost', size: 'sm', onClick: runEnv,
+            }, '开始检查')),
+            h('div', {
+              style: { fontSize: 10.5, color: T.fg3, lineHeight: 1.8 },
+            }, '看看这台机器上缺什么（Python / Pillow / 目录能否写 / key / ffmpeg）。只读，不改任何东西。'))
+        }
+
+        if (env.loading) {
+          return h('div', null, head(null),
+            h('div', { style: { fontSize: 11, color: T.fg3, padding: '8px 0' } }, '检查中…'))
+        }
+
+        if (env.error) {
+          return h('div', null,
+            head(h(Btn, { kind: 'ghost', size: 'sm', onClick: runEnv }, '重新检查')),
+            h('div', {
+              style: { fontSize: 11, color: '#ff9ca1', lineHeight: 1.8 },
+            }, '体检没跑成：' + env.error))
+        }
+
+        const d = env.data || {}
+        const list = d.checks || []
+        const nOk = list.filter((x) => x.state === 'ok').length
+        const summary = nOk + '/' + list.length + ' 项通过'
+          + (d.fail ? ' · ' + d.fail + ' 项不通' : '')
+          + (d.warn ? ' · ' + d.warn + ' 项注意' : '')
+
+        return h('div', null,
+          head(h(Btn, { kind: 'ghost', size: 'sm', onClick: runEnv }, '重新检查')),
+          h('div', {
+            style: { fontSize: 10.5, color: d.fail ? '#ff9ca1' : T.fg3, marginBottom: 6 },
+          }, summary),
+          h('div', {
+            style: {
+              border: '1px solid ' + T.line, borderRadius: T.r, overflow: 'hidden',
+              background: T.card,
+            },
+          },
+            list.map((it, i) => h('div', {
+              key: it.key || i,
+              style: {
+                display: 'flex', alignItems: 'flex-start', gap: 7, padding: '7px 10px',
+                borderBottom: i === list.length - 1 ? 'none' : '1px solid ' + T.line,
+              },
+            },
+              h('span', {
+                title: ENV_LABEL[it.state] || it.state,
+                style: {
+                  width: 7, height: 7, borderRadius: '50%', flex: '0 0 auto', marginTop: 4,
+                  background: ENV_COLOR[it.state] || '#4a5058',
+                },
+              }),
+              h('div', { style: { flex: 1, minWidth: 0 } },
+                h('div', {
+                  style: { display: 'flex', alignItems: 'center', gap: 6 },
+                },
+                  h('span', { style: { fontSize: 11, fontWeight: 600, color: T.fg } },
+                    it.label),
+                  h('span', {
+                    style: { fontSize: 9.5, color: ENV_COLOR[it.state] || T.fg3 },
+                  }, ENV_LABEL[it.state] || it.state)),
+                h('div', {
+                  style: {
+                    fontSize: 10.5, color: T.fg3, lineHeight: 1.7, marginTop: 1,
+                    wordBreak: 'break-word',
+                  },
+                }, it.detail),
+                it.hint ? h('div', {
+                  style: { fontSize: 10.5, color: '#7d9cc8', lineHeight: 1.7, marginTop: 1 },
+                }, '→ ' + it.hint) : null)))))
+      }
+
+      /* ══ 存储与备份 ══ */
+      const fmtBytes = (n) => {
+        const v = Number(n) || 0
+        if (v >= 1073741824) return (v / 1073741824).toFixed(2) + ' GB'
+        if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB'
+        if (v >= 1024) return Math.round(v / 1024) + ' KB'
+        return v + ' B'
+      }
+      const ST_KIND = {
+        default: '默认位置（独立目录）',
+        pointer: '你选的位置',
+        legacy: '旧位置（仓库目录）',
+        config: '由插件配置 projectRoot 指定',
+      }
+      const stCard = {
+        padding: '11px 12px', borderRadius: T.r, border: '1px solid ' + T.line,
+        background: T.card, fontSize: 11, color: T.fg, lineHeight: 1.8,
+      }
+
+      /* ---- 存储位置 + 备份（设置页的一个分类） ---- */
+      const storageView = () => {
+        const loading = !st || st.loading
+        if (loading) {
+          return h('div', null,
+            h(Sect, null, '存储位置'),
+            h('div', { style: { padding: 18, textAlign: 'center', fontSize: 11.5, color: T.fg3 } },
+              '读取存储信息…'))
+        }
+        if (st.error) {
+          return h('div', null,
+            h(Sect, null, '存储位置'),
+            h('div', { style: { fontSize: 11.5, color: '#ff9ca1', lineHeight: 1.8 } },
+              '读不到存储信息：' + st.error),
+            h('div', { style: { marginTop: 8 } },
+              h(Btn, { kind: 'ghost', size: 'sm', onClick: loadStorage }, '重试')))
+        }
+        const info = st.data || {}
+        const stats = info.stats || null
+        const canChange = info.kind !== 'config'
+        return h('div', null,
+          h(Sect, {
+            right: h('span', { style: { fontSize: 10, color: T.fg3 } },
+              ST_KIND[info.kind] || info.kind),
+          }, '存储位置'),
+          h('div', { style: stCard },
+            h('div', { style: { fontSize: 10.5, color: T.fg3 } }, '画布与素材存在这里'),
+            h('div', {
+              style: {
+                fontFamily: 'ui-monospace,monospace', fontSize: 11, color: T.fg,
+                wordBreak: 'break-all', lineHeight: 1.7, marginTop: 2,
+              },
+            }, info.root),
+            h('div', { style: { fontSize: 10, color: '#5c626b', marginTop: 6, lineHeight: 1.7 } },
+              stats
+                ? `${stats.projects} 个项目 · ${stats.files} 个文件 · ${fmtBytes(stats.bytes)}`
+                : '用量还没读到'),
+
+            info.kind === 'legacy' ? h('div', {
+              style: {
+                marginTop: 8, padding: '7px 9px', borderRadius: 7, fontSize: 10.5,
+                lineHeight: 1.8, color: '#f2b954', background: 'rgba(242,185,84,.08)',
+                border: '1px solid rgba(242,185,84,.3)', wordBreak: 'break-word',
+              },
+            }, '这是旧位置（仓库目录）。默认位置是独立目录：' + (info.defaultRoot || '')
+              + '。数据不会丢；点「迁移到默认位置」把内容复制过去并切过去，旧文件会保留。') : null,
+            info.kind === 'config' ? h('div', {
+              style: {
+                marginTop: 8, padding: '7px 9px', borderRadius: 7, fontSize: 10.5,
+                lineHeight: 1.8, color: '#7d9cc8', background: 'rgba(77,159,255,.07)',
+                border: '1px solid rgba(77,159,255,.25)',
+              },
+            }, '当前由 DSH 插件设置里的 projectRoot 指定，这里改不了。把 projectRoot 清空后，这里才能改。') : null,
+            info.kind === 'default' ? h('div', {
+              style: { fontSize: 10, color: '#5c626b', marginTop: 6, lineHeight: 1.7 },
+            }, '独立目录，不跟仓库或别的文件混在一起。想换地方就选「更改位置…」。') : null,
+
+            h('div', { style: { display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' } },
+              canChange ? h(Btn, {
+                kind: 'ghost', size: 'sm',
+                onClick: () => {
+                  setStMsg('')
+                  setStDlg({ mode: 'change', path: '', copy: true, busy: false, error: '' })
+                },
+              }, '更改位置…') : null,
+              (canChange && info.kind !== 'default') ? h(Btn, {
+                kind: 'ghost', size: 'sm',
+                onClick: () => {
+                  setStMsg('')
+                  setStDlg({
+                    mode: 'change', path: info.defaultRoot || '', copy: true,
+                    busy: false, error: '',
+                  })
+                },
+              }, '迁移到默认位置') : null,
+              h(Btn, { kind: 'ghost', size: 'sm', onClick: loadStorage }, '刷新用量'))),
+
+          h(Sect, null, '备份与迁移'),
+          h('div', { style: stCard },
+            h('div', null, '导出会把 项目（data/）、素材（assets/）、风格码（recipes/）打成一个 zip。'),
+            h('div', { style: { fontSize: 10.5, color: T.fg3, marginTop: 2 } },
+              '不含 config/settings.json —— API key 不跟着备份走，新电脑上重新填。'),
+            h('div', { style: { fontSize: 10.5, color: T.fg3, marginTop: 8 } }, '导出到'),
+            h('div', {
+              style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' },
+            },
+              h('span', {
+                style: {
+                  fontFamily: 'ui-monospace,monospace', fontSize: 10.5, color: T.fg,
+                  wordBreak: 'break-all', flex: 1, minWidth: 120,
+                },
+              }, stExportDir || ((info.root || '') + '/exports')),
+              h(Btn, { kind: 'ghost', size: 'sm', onClick: () => pickFolder('export') }, '选择文件夹…'),
+              stExportDir ? h(Btn, {
+                kind: 'ghost', size: 'sm', onClick: () => setStExportDir(''),
+              }, '用默认') : null),
+            h('div', { style: { display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' } },
+              h(Btn, {
+                kind: 'primary', size: 'sm', disabled: stBusy === 'export',
+                onClick: doStorageExport,
+              }, stBusy === 'export' ? '正在打包…' : '导出备份'),
+              canChange ? h(Btn, {
+                kind: 'ghost', size: 'sm',
+                onClick: () => {
+                  setStMsg('')
+                  setStDlg({
+                    mode: 'import', file: null, fileName: '', fileSize: 0,
+                    target: '', busy: false, error: '', progress: 0,
+                  })
+                },
+              }, '导入备份…') : null),
+            stExport ? h('div', {
+              style: {
+                marginTop: 8, padding: '7px 9px', borderRadius: 7, fontSize: 10.5,
+                lineHeight: 1.8, wordBreak: 'break-all',
+                background: 'rgba(61,220,151,.08)',
+                border: '1px solid rgba(61,220,151,.3)',
+              },
+            },
+              h('div', null, `已导出 · ${stExport.files || 0} 个文件 · `
+                + `${stExport.projects || 0} 个项目 · ${fmtBytes(stExport.size)}`),
+              h('div', {
+                style: { fontFamily: 'ui-monospace,monospace', color: T.fg, marginTop: 2 },
+              }, stExport.file || ''),
+              h('div', { style: { marginTop: 4 } },
+                h(Btn, {
+                  kind: 'ghost', size: 'sm', onClick: () => openFolder(stExport.file),
+                }, '打开所在文件夹')),
+              h('div', { style: { color: T.fg3, marginTop: 2 } },
+                '把这个 zip 拷到新电脑 → 游绘 设置 → 存储与备份 → 导入备份…')) : null),
+
+          stMsg ? h('div', {
+            style: {
+              marginTop: 10, padding: '7px 9px', borderRadius: 7, fontSize: 10.5,
+              lineHeight: 1.8, color: '#3ddc97', background: 'rgba(61,220,151,.08)',
+              border: '1px solid rgba(61,220,151,.3)', wordBreak: 'break-word',
+            },
+          }, stMsg) : null)
+      }
+
+      /* 存储/导入对话框：关键布局内联 + portal 到 body（跟模型选择器同一套路） */
+      const storageDialog = () => {
+        if (!stDlg) return null
+        const info = (st && st.data) || {}
+        const isChange = stDlg.mode === 'change'
+        const setDlg = (patch) =>
+          setStDlg((k) => (k ? { ...k, ...patch } : k))
+        const inp = {
+          width: '100%', boxSizing: 'border-box', font: 'inherit', fontSize: 11.5,
+          padding: '6px 9px', borderRadius: 7, border: '1px solid rgba(255,255,255,.14)',
+          background: 'rgba(0,0,0,.32)', color: '#e8e9ec', outline: 'none',
+        }
+        const btn = (primary) => ({
+          font: 'inherit', fontSize: 11, padding: '3px 12px', borderRadius: 6,
+          cursor: stDlg.busy ? 'default' : 'pointer',
+          opacity: stDlg.busy ? 0.6 : 1,
+          background: primary ? 'rgba(77,159,255,.9)' : 'transparent',
+          color: primary ? '#fff' : '#8b9199',
+          border: '1px solid ' + (primary ? 'rgba(77,159,255,.9)' : 'rgba(255,255,255,.14)'),
+        })
+        const node = h('div', {
+          style: {
+            position: 'fixed', inset: 0, zIndex: 65, background: 'rgba(0,0,0,.72)',
+            display: 'grid', placeItems: 'center', padding: 20, boxSizing: 'border-box',
+          },
+          onClick: (e) => {
+            if (e.target === e.currentTarget && !stDlg.busy) setStDlg(null)
+          },
+        },
+          h('div', {
+            style: {
+              width: 'min(560px,94vw)', maxHeight: '86vh', display: 'flex',
+              flexDirection: 'column', background: '#14161a',
+              border: '1px solid rgba(255,255,255,.12)', borderRadius: 12,
+              overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,.7)',
+            },
+          },
+            h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '11px 13px',
+                borderBottom: '1px solid rgba(255,255,255,.08)', flex: '0 0 auto',
+              },
+            },
+              h('b', { style: { fontSize: 13, color: '#e8e9ec' } },
+                isChange ? '更改存储位置' : '导入备份'),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                disabled: !!stDlg.busy, onClick: () => setStDlg(null),
+                style: btn(false),
+              }, '关闭')),
+
+            h('div', {
+              style: { flex: 1, overflow: 'auto', minHeight: 0, padding: '12px 13px' },
+            },
+              isChange ? h('div', null,
+                h('div', { style: { fontSize: 11, color: '#cfd4da', lineHeight: 1.8 } },
+                  '新位置是一个文件夹（放 data/ assets/ config/ recipes/）。留空就用默认位置：'),
+                h('div', {
+                  style: {
+                    fontFamily: 'ui-monospace,monospace', fontSize: 10.5,
+                    color: '#9aa0a8', marginTop: 2, wordBreak: 'break-all',
+                  },
+                }, info.defaultRoot || ''),
+                h('input', {
+                  value: stDlg.path || '',
+                  placeholder: info.defaultRoot || 'D:\\YouhuiData',
+                  onChange: (e) => setDlg({ path: e.target.value }),
+                  style: { ...inp, marginTop: 8 },
+                }),
+                h('div', {
+                  style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' },
+                },
+                  h('span', {
+                    style: { fontSize: 10, color: T.fg3, flex: 1, minWidth: 100 },
+                  }, '点右边直接选文件夹，不用复制路径'),
+                  h(Btn, {
+                    kind: 'ghost', size: 'sm', onClick: () => pickFolder('change'),
+                  }, '选择文件夹…')),
+                h('label', {
+                  style: {
+                    display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 10,
+                    fontSize: 11, color: '#cfd4da', lineHeight: 1.7, cursor: 'pointer',
+                  },
+                },
+                  h('input', {
+                    type: 'checkbox', checked: stDlg.copy !== false,
+                    onChange: (e) => setDlg({ copy: e.target.checked }),
+                    style: { marginTop: 3 },
+                  }),
+                  h('span', null, '把当前数据复制过去（推荐）')),
+                h('div', {
+                  style: { fontSize: 10.5, color: T.fg3, lineHeight: 1.8, marginTop: 4 },
+                }, '复制会带走 data/ assets/ config/ recipes/（含 key 配置）；旧位置的文件保留不动。'
+                  + '不勾选就是只用这个位置：空文件夹 = 从头开始，已有游绘数据的位置 = 直接打开那里的内容。'))
+              : h('div', null,
+                h('div', { style: { fontSize: 11, color: '#cfd4da', lineHeight: 1.8 } },
+                  '备份文件（导出时那个 .zip）'),
+                h('div', {
+                  style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' },
+                },
+                  h('label', {
+                    style: {
+                      ...inp, display: 'inline-flex', alignItems: 'center', width: 'auto',
+                      cursor: 'pointer', background: 'rgba(77,159,255,.14)',
+                      color: '#9cc8ff', border: '1px solid rgba(77,159,255,.4)',
+                      flex: '0 0 auto',
+                    },
+                  },
+                    '选择备份文件…',
+                    h('input', {
+                      type: 'file', accept: '.zip,application/zip',
+                      style: { display: 'none' },
+                      onChange: (e) => {
+                        const f = (e.target.files && e.target.files[0]) || null
+                        setDlg(f
+                          ? { file: f, fileName: f.name, fileSize: f.size, error: '' }
+                          : { file: null, fileName: '', fileSize: 0 })
+                      },
+                    })),
+                  stDlg.file
+                    ? h('span', {
+                        style: { fontSize: 10.5, color: T.fg, wordBreak: 'break-all' },
+                      }, stDlg.fileName + '（' + fmtBytes(stDlg.fileSize) + '）')
+                    : h('span', { style: { fontSize: 10.5, color: T.fg3 } }, '还没选')),
+                h('div', {
+                  style: { fontSize: 11, color: '#cfd4da', lineHeight: 1.8, marginTop: 10 },
+                }, '导入到（一个空文件夹，导完会切到这个位置）'),
+                h('div', {
+                  style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' },
+                },
+                  h('input', {
+                    value: stDlg.target || '',
+                    placeholder: '例如 D:\\YouhuiData-新',
+                    onChange: (e) => setDlg({ target: e.target.value }),
+                    style: { ...inp, flex: 1, minWidth: 140, width: 'auto' },
+                  }),
+                  h(Btn, {
+                    kind: 'ghost', size: 'sm', onClick: () => pickFolder('import'),
+                  }, '选择文件夹…')),
+                h('div', {
+                  style: { fontSize: 10.5, color: T.fg3, lineHeight: 1.8, marginTop: 8 },
+                }, '备份里只有项目 / 素材 / 风格码，不含 API key。'
+                  + '导入不会覆盖当前存储位置里的东西；成功后会切到新位置。')),
+              stDlg.error ? h('div', {
+                style: {
+                  marginTop: 10, padding: '7px 9px', borderRadius: 7, fontSize: 11,
+                  color: '#ff9ca1', background: 'rgba(242,84,91,.08)',
+                  border: '1px solid rgba(242,84,91,.3)', lineHeight: 1.8,
+                  wordBreak: 'break-word',
+                },
+              }, stDlg.error) : null),
+
+            h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '10px 13px',
+                borderTop: '1px solid rgba(255,255,255,.08)', flex: '0 0 auto',
+              },
+            },
+              h('span', { style: { fontSize: 10, color: '#5c626b' } },
+                '失败不会改当前位置'),
+              h('span', { style: { flex: 1 } }),
+              h('button', {
+                disabled: !!stDlg.busy, onClick: () => setStDlg(null),
+                style: btn(false),
+              }, '取消'),
+              h('button', {
+                disabled: !!stDlg.busy,
+                onClick: () => {
+                  if (stDlg.busy) return
+                  if (isChange) doStorageChange(stDlg.path, stDlg.copy !== false)
+                  else doStorageImport()
+                },
+                style: btn(true),
+              }, stDlg.busy
+                ? (stDlg.progress ? '处理中 ' + stDlg.progress + '%' : '处理中…')
+                : (isChange ? '确定更改' : '导入并切换')))))
+
+        return (createPortal && typeof document !== 'undefined' && document.body)
+          ? createPortal(node, document.body)
+          : node
+      }
+
       /* ---- 各分类内容 ---- */
       const content = () => {
         if (cat === 'overview') {
@@ -4668,7 +5933,11 @@ window.__ModuleLoader__.load({
               card('q3', false, () => goCat('advanced'),
                 h('div', { style: { fontSize: 11.5, fontWeight: 600, color: T.fg } }, '高级'),
                 h('div', { style: { fontSize: 10, color: T.fg3, marginTop: 3 } },
-                  mock ? 'MOCK 开' : 'MOCK 关'))),
+                  mock ? 'MOCK 开' : 'MOCK 关')),
+              card('q4', false, () => goCat('storage'),
+                h('div', { style: { fontSize: 11.5, fontWeight: 600, color: T.fg } }, '存储与备份'),
+                h('div', { style: { fontSize: 10, color: T.fg3, marginTop: 3 } },
+                  '位置 · 导出 · 导入'))),
 
             h(Sect, null, '免花钱模式'),
             mockBox())
@@ -4714,10 +5983,13 @@ window.__ModuleLoader__.load({
             }, '对话模型（首页那句输入用的）在独立 app 的设置页里填，插件里暂时只读。'))
         }
 
+        if (cat === 'storage') return storageView()
+
         /* advanced */
         return h('div', null,
           h(Sect, null, '免花钱模式'),
           mockBox(),
+          h('div', { style: { marginTop: 12 } }, envBox()),
           h(Sect, null, '配置位置'),
           h('div', {
             style: {
@@ -4730,6 +6002,198 @@ window.__ModuleLoader__.load({
           h('div', {
             style: { fontSize: 10, color: '#5c626b', marginTop: 6, lineHeight: 1.8 },
           }, 'key 是明文存的，这个文件不在 git 里 —— 但别把整个文件夹发给别人。'))
+      }
+
+      /* ---- 模型选择器（弹层）----
+         三个动作：勾选（这只模型能不能用）、改分类（它是图/视频/音频/文本）、
+         设默认（不指定时用哪个）。点「完成」才落盘。 */
+      const modelPicker = () => {
+        if (!pk) return null
+        const r = reg[pk.pid] || {}
+        const m = models[pk.pid] || {}
+        const items = pk.items || []
+        const cnt = { all: items.length }
+        KIND_ORDER.forEach((k) => { cnt[k] = items.filter((it) => it.kind === k).length })
+        const tabs = [['all', '全部']].concat(KIND_ORDER.map((k) => [k, KIND_LABEL[k]]))
+        const q = String(pk.q || '').trim().toLowerCase()
+        const shown = items.filter((it) =>
+          (pk.tab === 'all' || it.kind === pk.tab)
+          && (!q || it.id.toLowerCase().indexOf(q) >= 0))
+        const pickedN = items.filter((it) => it.on).length
+
+        /* 关键布局写**内联**，样式表只管装饰。
+           理由：弹层能不能立起来（fixed / 撑满 / 底部按钮可见）是「功能」，
+           不该押在一张可能没注入成功的样式表上 —— 上一版就是这么丢的「完成」按钮：
+           样式没生效 → 没有 max-height 和滚动区 → 265 行全铺开，底部按钮在屏幕外。 */
+        const node = h('div', {
+          className: 'yh-mpk',
+          style: {
+            position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(0,0,0,.72)',
+            display: 'grid', placeItems: 'center', padding: 20, boxSizing: 'border-box',
+          },
+          onClick: (e) => { if (e.target === e.currentTarget) setPk(null) },
+        },
+          h('div', {
+            className: 'box',
+            style: {
+              width: 'min(720px,94vw)', maxHeight: '84vh', display: 'flex',
+              flexDirection: 'column', background: '#14161a',
+              border: '1px solid rgba(255,255,255,.12)', borderRadius: 12,
+              overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,.7)',
+            },
+          },
+            h('div', {
+              className: 'hd',
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '11px 13px',
+                borderBottom: '1px solid rgba(255,255,255,.08)', flex: '0 0 auto',
+              },
+            },
+              h('b', null, '选择模型'),
+              h('span', { style: { fontSize: 10.5, color: T.fg3 } }, esc(r.label || pk.pid)),
+              h('span', { style: { flex: 1 } }),
+              h(Btn, {
+                kind: 'ghost', size: 'sm', disabled: !!m.loading, onClick: pkPull,
+              }, m.loading ? '拉取中…' : '重新拉取')),
+
+            h('div', {
+              className: 'tabs',
+              style: {
+                display: 'flex', alignItems: 'center', gap: 4, padding: '8px 13px',
+                overflow: 'auto', borderBottom: '1px solid rgba(255,255,255,.07)',
+                flex: '0 0 auto',
+              },
+            },
+              tabs.map(([id, label]) => h('div', {
+                key: id,
+                className: 'tab' + (pk.tab === id ? ' on' : ''),
+                style: {
+                  padding: '3px 9px', borderRadius: 11, fontSize: 10.5,
+                  whiteSpace: 'nowrap', cursor: 'pointer', flex: '0 0 auto',
+                  background: pk.tab === id ? 'rgba(77,159,255,.2)' : 'rgba(255,255,255,.05)',
+                  color: pk.tab === id ? '#9cc8ff' : '#8b9199',
+                  fontWeight: pk.tab === id ? 600 : 400,
+                },
+                onClick: () => setPk((k) => (!k ? k : { ...k, tab: id })),
+              }, label + (cnt[id] ? ' ' + cnt[id] : ''))),
+              h('span', { style: { flex: 1 } }),
+              h('input', {
+                className: 'srch', placeholder: '搜索模型名…', value: pk.q || '',
+                onChange: (e) => {
+                  const v = e.target.value
+                  setPk((k) => (!k ? k : { ...k, q: v }))
+                },
+              })),
+
+            m.error ? h('div', {
+              style: { padding: '4px 13px', fontSize: 10, color: '#c98a2e', lineHeight: 1.7 },
+            }, m.error) : null,
+
+            items.length
+              ? h('div', {
+                className: 'bd',
+                style: { flex: 1, overflow: 'auto', minHeight: 0, padding: '5px 0' },
+              },
+                shown.length ? shown.map((it) => {
+                  const isDef = pk.model === it.id
+                  return h('div', {
+                    key: it.id, className: 'row', title: it.id,
+                    style: {
+                      display: 'flex', alignItems: 'center', gap: 8,
+                      padding: '3px 13px', cursor: 'pointer',
+                    },
+                    onClick: () => pkToggle(it.id),
+                  },
+                    h('input', {
+                      type: 'checkbox', checked: !!it.on, readOnly: true,
+                      style: { pointerEvents: 'none', margin: 0, flex: '0 0 auto' },
+                    }),
+                    h('span', {
+                      className: 'nm',
+                      style: {
+                        flex: 1, minWidth: 0, fontSize: 11.5, color: '#cfd4da',
+                        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                      },
+                    }, it.id),
+                    // 价格：站点公开价目里查到才有，查不到是「—」
+                    h('span', {
+                      title: it.price === undefined
+                        ? '这家没公开这个模型的价格'
+                        : ((m.priceMeta || {}).currency === 'CNY' ? '人民币' : '美元') + ' / 次',
+                      style: {
+                        fontSize: 9.5, flex: '0 0 auto', minWidth: 46,
+                        textAlign: 'right',
+                        color: it.price === undefined ? '#4a5058' : '#9aa0a8',
+                      },
+                    }, priceText(it, m.priceMeta)),
+                    h('select', {
+                      className: 'kp', value: it.kind,
+                      title: '这只模型属于哪一类（猜错了就改这里）',
+                      style: {
+                        font: 'inherit', fontSize: 10, padding: '1px 3px',
+                        borderRadius: 5, background: 'rgba(255,255,255,.07)',
+                        color: '#a9b0b9', border: '1px solid rgba(255,255,255,.1)',
+                        cursor: 'pointer', flex: '0 0 auto',
+                      },
+                      onClick: (e) => e.stopPropagation(),
+                      onChange: (e) => pkKind(it.id, e.target.value),
+                    }, KIND_ORDER.map((k) =>
+                      h('option', { key: k, value: k }, KIND_LABEL[k]))),
+                    (it.on && it.kind === 'image')
+                      ? h('button', {
+                        className: 'df' + (isDef ? ' on' : ''),
+                        title: '设为默认模型（卡片不指定时用它）',
+                        style: {
+                          font: 'inherit', fontSize: 10, padding: '1px 7px',
+                          borderRadius: 9, cursor: 'pointer', flex: '0 0 auto',
+                          background: isDef ? 'rgba(242,185,84,.18)' : 'transparent',
+                          color: isDef ? '#f2b954' : '#6f757d',
+                          border: '1px solid ' + (isDef
+                            ? 'rgba(242,185,84,.45)' : 'rgba(255,255,255,.12)'),
+                        },
+                        onClick: (e) => { e.stopPropagation(); pkDefault(it.id) },
+                      }, isDef ? '默认' : '设为默认')
+                      : h('span', { style: { width: 52, flex: '0 0 auto' } }))
+                }) : h('div', { className: 'emp' }, '这个分类下没有模型'),
+              )
+              : h('div', {
+                className: 'emp',
+                style: {
+                  flex: 1, display: 'grid', placeItems: 'center', padding: 26,
+                  textAlign: 'center', fontSize: 11, color: '#5c626b', lineHeight: 1.9,
+                },
+              },
+                m.loading ? '正在拉取…' : '还没拿到模型清单。',
+                h('br'),
+                m.loading ? '' : '点右上「重新拉取」再试一次；',
+                h('br'),
+                m.loading ? '' : '这家不开放列表接口时会退回内置清单。'),
+
+            h('div', {
+              className: 'ft',
+              style: {
+                display: 'flex', alignItems: 'center', gap: 8, padding: '10px 13px',
+                borderTop: '1px solid rgba(255,255,255,.08)', flex: '0 0 auto',
+              },
+            },
+              h('span', { style: { fontSize: 10.5, color: T.fg3 } },
+                '已勾选 ' + pickedN + ' 个'),
+              h('span', { style: { flex: 1 } }),
+              h(Btn, {
+                kind: 'ghost', size: 'sm',
+                onClick: () => setPk(null),
+              }, '取消'),
+              h(Btn, {
+                kind: 'primary', size: 'sm', disabled: saving === 'models',
+                onClick: pkSave,
+              }, saving === 'models' ? '保存中…' : '完成'))))
+
+        /* 挂到 document.body：设置页在右侧栏里，容器有自己的定位/裁剪上下文，
+           直接 fixed 会被它限制（画布那边踩过同样的坑，见文件头注释）。
+           没有 portal 就退回原地渲染 —— 内联布局已经保证它是能用的弹层。 */
+        return (createPortal && typeof document !== 'undefined' && document.body)
+          ? createPortal(node, document.body)
+          : node
       }
 
       /* ---- 布局 ---- */
@@ -4827,7 +6291,7 @@ window.__ModuleLoader__.load({
           style: { flex: 1, display: 'flex', minHeight: 0 },
         }, leftMenu, rightPane)
 
-        return h(Boundary, null, bodyWrap(row))
+        return h(Boundary, null, bodyWrap(row, modelPicker(), storageDialog()))
       }
 
       return h(Boundary, null, bodyWrap(
@@ -4850,9 +6314,10 @@ window.__ModuleLoader__.load({
               },
             }, m.label + (m.n ? ' ' + m.n : ''))
           })),
-        h('div', { style: { flex: 1, overflow: 'auto', padding: '10px 11px' } }, content())))
+        h('div', { style: { flex: 1, overflow: 'auto', padding: '10px 11px' } }, content()),
+        modelPicker(), storageDialog()))
     }
-
+/* 95 · 工具结果视图：生成完内联在对话里的那块。 */
     /* ---------- 工具结果：内联在对话里 ---------- */
     function ResultView(props) {
       ensureCss()
@@ -4913,7 +6378,13 @@ window.__ModuleLoader__.load({
     }
 
     // ------------------------------------------------------------------
-    const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'connection']
+/* 97 · 注册：侧栏座位 / 右键菜单 / 工具结果视图。 */
+    /* remote.directoryPicker：设置页「选择文件夹…」要用（和「添加工作区」同一个
+       DSH 官方选择器）。Cordis 要求用了的嵌套服务必须先声明 inject，
+       否则访问 ctx.remote.directoryPicker 会抛
+       "cannot get property remote.directoryPicker without inject"（实际踩到）。 */
+    const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'connection',
+      'remote', 'remote.directoryPicker']
 
     function apply(ctx) {
       ensureCss()
@@ -4921,6 +6392,31 @@ window.__ModuleLoader__.load({
       const connection = ctx.get('connection')
       const rpc = connection?.rpc || null
       if (!rpc) return
+
+      /* 选文件夹：DSH 官方的 directoryPicker Remote（跟「添加工作区」同一个原生对话框）。
+         返回 { ok, path }；path 为空串 = 用户取消；宿主不支持时 ok:false（调用方退回手填）。
+         为什么不在浏览器用 showDirectoryPicker：它拿不到磁盘绝对路径。 */
+      const pickDir = async () => {
+        try {
+          let dp = null
+          try { dp = ctx.remote && ctx.remote.directoryPicker } catch { dp = null }
+          if (!dp || typeof dp.pick !== 'function') {
+            try { const rem = ctx.get('remote'); dp = rem && rem.directoryPicker } catch { dp = null }
+          }
+          if (!dp || typeof dp.pick !== 'function') {
+            try { dp = ctx.get('remote.directoryPicker') } catch { dp = null }
+          }
+          if (!dp || typeof dp.pick !== 'function') {
+            return { ok: false, error: '这个宿主没有文件夹选择器' }
+          }
+          const r = await dp.pick()
+          if (!r) return { ok: false, error: '文件夹选择没有返回结果' }
+          if (!r.ok) return { ok: false, error: String((r.error && r.error.message) || '选择文件夹失败') }
+          return { ok: true, path: r.value || '' }
+        } catch (e) {
+          return { ok: false, error: String(e?.message || e) }
+        }
+      }
 
       // ---- 无限画布：注册到 shell.overlay（占满整屏）----
       // overlay 组件一直挂着，用内部 state 控制显不显示。
@@ -5070,13 +6566,33 @@ window.__ModuleLoader__.load({
         try {
           ctx.slots.inject('sidebar.right.pane.tab', () =>
             ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID },
-              (p) => h(Studio, { ...p, rpc, Canvas, onOpenCanvas: (pid) => openCanvasFn && openCanvasFn(pid) })))
+              (p) => h(Studio, { ...p, rpc, Canvas, pickDir,
+                onOpenCanvas: (pid) => openCanvasFn && openCanvasFn(pid) })))
         } catch { /* 忽略 */ }
 
         // ③ 开一次 —— 不开的话类型注册了也不会出现，用户看不到任何东西
         let opened = false
         const openTab = () => {
           try { ctx.sidebarRight.openTab(TAB_KIND) } catch { /* 忽略 */ }
+        }
+        /* 入口按钮是开关：当前正显示游绘 → 收起来；否则打开（把它叫出来）。
+           用 hide(tabId) 而不是 close(tabId)：停靠时它收起整列、浮窗时关掉浮窗
+           （见 DSH sidebar-right 的 public API：hide 关闭浮动或收起停靠列）。
+           "正显示游绘" = 侧栏展开 且 活动标签就是我们的 kind；
+           活动是别人的标签时不关别人的，按打开处理（把游绘切到前面）。 */
+        const toggleTab = () => {
+          try {
+            const sb = ctx.get('sidebarRight')
+            if (sb && typeof sb.isExpanded === 'function'
+              && typeof sb.active === 'function' && typeof sb.hide === 'function') {
+              const a = sb.active()
+              if (sb.isExpanded() && a && a.kind === TAB_KIND) {
+                sb.hide(a.id)
+                return
+              }
+            }
+          } catch { /* 老宿主没有这些方法 → 退回只打开 */ }
+          openTab()
         }
         const openOnce = () => {
           if (opened) return
@@ -5098,7 +6614,7 @@ window.__ModuleLoader__.load({
               name: 'conversation.composer.dock',
               id: 'youhui-dock',
               order: 5,
-            }, () => h(DockButton, { onOpen: openTab, onCanvas: () => openCanvasFn && openCanvasFn() })))
+            }, () => h(DockButton, { onOpen: toggleTab, onCanvas: () => openCanvasFn && openCanvasFn() })))
         } catch { /* 没有这个插槽就算了 */ }
       } else {
         // 旧宿主没有右侧栏 API —— 退回对话区页签（仍然可见）
@@ -5119,7 +6635,7 @@ window.__ModuleLoader__.load({
         }, ResultView))
       } catch { /* 忽略 */ }
     }
-
+/* 99 · 模块导出（测试与宿主用）。 */
     const module = { exports: {} }
     // 测试钩子：让 test-render.mjs 能直接把 Canvas 跑起来。
     // 生产环境没人调它，无副作用。

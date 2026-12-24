@@ -370,8 +370,16 @@ def _find_task_id(data: dict) -> str:
     return ""
 
 
-def _extract_result_urls(d: dict) -> list[str]:
-    """从完成的任务里取出所有图 URL（兼容嵌套数组）。"""
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+_VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv")
+_AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".ogg", ".flac")
+
+
+def _extract_result_urls(d: dict, exts: tuple = _IMAGE_EXTS) -> list[str]:
+    """从完成的任务里取出所有结果 URL（兼容嵌套数组）。
+
+    exts 决定认哪些后缀：视频任务回的是 .mp4，用图片那套白名单会一个都取不到。
+    """
     urls: list[str] = []
 
     def walk(node):
@@ -379,7 +387,7 @@ def _extract_result_urls(d: dict) -> list[str]:
             low = node.lower()
             if low.startswith("http") and any(
                     low.endswith(ext) or ext + "?" in low
-                    for ext in (".png", ".jpg", ".jpeg", ".webp")):
+                    for ext in exts):
                 urls.append(node)
         elif isinstance(node, dict):
             for v in node.values():
@@ -401,6 +409,93 @@ def _extract_result_urls(d: dict) -> list[str]:
             seen.add(u)
             out.append(u)
     return out
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 视频 / 音频通道
+#
+# APIMart（new-api 系）实测：
+#   POST {base}/videos/generations   {model, prompt, size:"16:9",
+#                                     duration: 4..30 或 -1, resolution: "720p"}
+#     → 400 的错误信息会把允许值列出来，所以这些字段名是准的
+#   POST {base}/audios/generations   {model, prompt, ...}
+# 都是「提交 → task_id → GET {base}/tasks/{id} → 结果 URL」，
+# 跟图片那条异步通道同一套轮询，只是结果发的是 mp4 / mp3。
+# ══════════════════════════════════════════════════════════════════════
+MEDIA_PATHS = {"video": "/videos/generations", "audio": "/audios/generations"}
+MEDIA_EXTS = {"video": _VIDEO_EXTS, "audio": _AUDIO_EXTS}
+MEDIA_SAVE_EXT = {"video": "mp4", "audio": "mp3"}
+
+
+def _poll_task(base: str, key: str, task_id: str, exts: tuple,
+               deadline_sec: int = 900) -> tuple[list[str], dict]:
+    """等任务跑完，返回 (结果 URL, 完成时的原始 data)。
+
+    视频比图片慢得多（实测 estimated_time 300s），所以默认给 15 分钟。
+    """
+    poll = base + f"/tasks/{task_id}"
+    deadline = time.time() + deadline_sec
+    last = ""
+    while time.time() < deadline:
+        time.sleep(4)
+        try:
+            r = _get_json(poll, key)
+        except GenError as e:
+            # 报错里必须带 task_id，否则这次生成再也找不回来（钱已经花了）
+            raise GenError(f"{e}（轮询失败，任务 {task_id} 可能还在跑）",
+                           f"{e.detail}\n补收：tools/recover_task.py {task_id}") from None
+        d = r.get("data") if isinstance(r.get("data"), dict) else r
+        status = str(d.get("status") or d.get("state") or "").lower()
+        prog = d.get("progress")
+        last = f"{status} {prog if prog is not None else ''}".strip()
+        if status in ("completed", "succeeded", "success", "finished", "done"):
+            got = _extract_result_urls(d, exts)
+            if not got:
+                raise GenError("任务完成但没解析出结果地址",
+                               json.dumps(d, ensure_ascii=False)[:900])
+            return got, d
+        if status in ("failed", "error", "canceled", "cancelled"):
+            raise GenError(f"任务 {status}", json.dumps(d, ensure_ascii=False)[:900])
+    raise GenError(f"等待超时（{deadline_sec} 秒，最后状态 {last}）",
+                   f"task_id={task_id}，钱可能已经花了，稍后可用 tools/recover_task.py 补收")
+
+
+def _media_generate(pid: str, kind: str, model: str, prompt: str, size: str,
+                    n: int = 1, extra: dict | None = None) -> dict:
+    """视频 / 音频：提交 → 轮询 → 拿 URL。落盘由 generate() 统一做。"""
+    base = resolve_base(pid).rstrip("/")
+    key = resolve_key(pid)
+    if not base:
+        raise GenError("还没填 base URL")
+    if not key:
+        raise GenError(f"还没填 key（{PROVIDERS[pid]['key_env']}）")
+
+    path = MEDIA_PATHS.get(kind)
+    if not path:
+        raise GenError(f"不认识的类型：{kind}")
+
+    body = {"model": model, "prompt": prompt}
+    if size:
+        body["size"] = size            # 这家收的是比例写法（16:9），不是像素
+    for k, v in (extra or {}).items():
+        if v not in (None, ""):
+            body[str(k)] = v
+
+    data = _post_json(base + path, body, key)
+    task_id = _find_task_id(data)
+    if not task_id:
+        raise GenError("没拿到任务号", json.dumps(data, ensure_ascii=False)[:800])
+    pending_save(task_id, {
+        "provider": pid, "model": model, "prompt": prompt, "size": size, "n": n,
+        "task_id": task_id, "mode": kind,
+        "started": time.strftime("%Y%m%d-%H%M%S"),
+    })
+
+    urls, done = _poll_task(base, key, task_id, MEDIA_EXTS.get(kind, _VIDEO_EXTS))
+    pending_done(task_id)
+    return {"b64": [], "url": urls, "ext": MEDIA_SAVE_EXT.get(kind, "mp4"),
+            "raw": {"mode": kind, "task_id": task_id,
+                    "cost": done.get("cost"), "credits": done.get("credits_cost")}}
 
 
 GENERATORS = {
@@ -646,13 +741,18 @@ def generate(pid: str, model: str, prompt: str, size: str, n: int = 1,
              recipe: str = "", preset: str = "",
              options: dict | None = None,
              image_urls: list[str] | None = None,
-             extra: dict | None = None) -> dict:
+             extra: dict | None = None,
+             kind: str = "image") -> dict:
     """
     跑一次生成，落盘，回档案。
 
     MJ 模型会自动走专用通道 —— 不看供应商声明的 kind，看**模型名**。
     因为同一家（APIMart）同时提供 OpenAI 兼容接口和 MJ 专用接口，
     决定走哪条的只有模型本身。
+
+    kind = image / video / audio。**它优先于按模型名猜通道**：
+    画布上的卡片已经声明了这次要出什么（图片/视频/音频），
+    同名模型万一有两条路，用户的选择比名字可靠。
 
     image_urls = 参考图（data: URI 或公网 URL）。有它才是「按这张画」；
     没有它就是纯文生图。
@@ -668,12 +768,19 @@ def generate(pid: str, model: str, prompt: str, size: str, n: int = 1,
         stem = f"{(recipe or 'adhoc')}__{(preset or 'x')}__{stamp}"
         key = os.environ.get("YOUHUI_MOCK_FAIL", "").strip()
         fail = 1.0 if key in ("1", "always", "yes") else 0.0
-        res = mockgen.generate(prompt, size, model,
-                               OUT_DIR / stem, n=n, delay=2.0, fail_rate=fail)
+        if kind == "audio":
+            res = mockgen.audio(prompt, OUT_DIR / stem,
+                                seconds=float((extra or {}).get("duration") or 2))
+        elif kind == "video":
+            res = mockgen.video(prompt, size, model, OUT_DIR / stem,
+                                seconds=float((extra or {}).get("duration") or 2))
+        else:
+            res = mockgen.generate(prompt, size, model,
+                                   OUT_DIR / stem, n=n, delay=2.0, fail_rate=fail)
         files = [str(p.relative_to(ROOT)).replace("\\", "/") for p in res["files"]]
         rec = {
             "recipe": recipe, "preset": preset, "provider": pid,
-            "model": model, "size": size, "n": n,
+            "model": model, "size": size, "n": n, "kind": kind,
             "refs": len(image_urls or []),
             "prompt": prompt,
             "started_at": stamp,
@@ -681,11 +788,17 @@ def generate(pid: str, model: str, prompt: str, size: str, n: int = 1,
             "files": files,
             "raw": res["raw"],
         }
+        note = (res["raw"] or {}).get("note", "")
+        if note:
+            rec["note"] = note
         (OUT_DIR / f"{stem}.json").write_text(
             json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-        return {"files": files, "record": rec}
+        return {"files": files, "record": rec, "note": note}
 
-    if config_is_mj(model):
+    if kind in ("video", "audio"):
+        started = time.time()
+        result = _media_generate(pid, kind, model, prompt, size, n, extra)
+    elif config_is_mj(model):
         started = time.time()
         result = _midjourney_generate(pid, model, prompt, size, n, options)
     else:
@@ -703,7 +816,9 @@ def generate(pid: str, model: str, prompt: str, size: str, n: int = 1,
     saved: list[str] = []
 
     def _write(data: bytes, idx: int) -> None:
-        name = f"{stem}.png" if (len(result["b64"]) + len(result["url"])) == 1 else f"{stem}_{idx}.png"
+        ext = result.get("ext") or "png"
+        one = (len(result["b64"]) + len(result["url"])) == 1
+        name = f"{stem}.{ext}" if one else f"{stem}_{idx}.{ext}"
         p = OUT_DIR / name
         p.write_bytes(data)
         saved.append(str(p.relative_to(ROOT)).replace("\\", "/"))
@@ -719,7 +834,7 @@ def generate(pid: str, model: str, prompt: str, size: str, n: int = 1,
 
     record = {
         "recipe": recipe, "preset": preset, "provider": pid,
-        "model": model, "size": size, "n": n,
+        "model": model, "size": size, "n": n, "kind": kind,
         "refs": len(image_urls or []),
         "prompt": prompt,
         "started_at": stamp,

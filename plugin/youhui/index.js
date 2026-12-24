@@ -11,7 +11,13 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { existsSync, mkdirSync } from 'node:fs'
+import {
+  existsSync, mkdirSync, writeFileSync, appendFileSync, statSync, unlinkSync,
+} from 'node:fs'
+import { spawn } from 'node:child_process'
+import {
+  anchorOf, readPointer, writePointer, pickRoot, changeStorage, expandHome,
+} from './lib/storage.js'
 
 export const name = 'dsh-youhui'
 
@@ -23,8 +29,9 @@ export const inject = ['tools']
  */
 export const Config = z.object({
   projectRoot: z.string().default('')
-    .description('项目目录（放 data/、assets/、config/）。留空则自动选：'
-      + '从仓库目录装的用仓库根，从 npm 装的用 ~/.dsh/youhui。'),
+    .description('存储位置（放 data/、assets/、config/、recipes/）。'
+      + '留空 = 自动：默认在 ~/.dsh/youhui（独立目录），'
+      + '也可以在游绘 设置 → 存储 里改。填了这里就以这里为准。'),
   pythonPath: z.string().default('')
     .description('Python 解释器。留空用 PATH 里的 python；提示启动失败时填绝对路径。'),
   defaultMock: z.boolean().default(false)
@@ -69,25 +76,37 @@ function mimeOf(path) {
    op 清单由 worker 自报（studio.py 的 OPS 是唯一真相），这里不再手抄。 */
 import { makeBridge } from './lib/bridge.js'
 
-/**
- * 默认项目目录。
- *
- * 两种安装方式，数据该放的地方不一样：
- *   ① 从仓库目录装（`link:<repo>/plugin/youhui`）—— 往上两级就是仓库根，
- *      src/、assets/ 都在那儿，用户就是想让数据待在仓库里。
- *   ② 从 npm 装（`node_modules/dsh-youhui`）—— **不能**往上两级，
- *      那是 node_modules，写进去等于往别人的依赖树里扔数据，升级时还会没。
- *      这时候放 `~/.dsh/youhui`，干净、可备份、升级不丢。
- *
- * 判据用"这一层像不像一个项目根"，而不是"插件从哪装的" ——
- * 后者要看包管理器，前者只要看目录里有什么。
- */
-function defaultRoot() {
+/* ── 存储位置（数据根）──
+
+   数据应该在用户自己的独立文件夹里，跟代码在哪无关（详见 lib/storage.js）。
+   优先级：插件配置 projectRoot > 指针文件（设置页写的）> 老位置（仓库根，
+   只在它已经有数据时沿用，避免老用户升级后画布变空）> 默认 ~/.dsh/youhui。
+
+   每次 getRoot() 都重新读指针（一个几百字节的 JSON，~0.1ms）：
+   用户在设置页改了位置之后，不用重启插件，下一次请求就走新位置。 */
+
+function homeDir() {
+  return process.env.USERPROFILE || process.env.HOME || resolve(HERE, '..', '..')
+}
+
+/** 仓库 + 插件的开发布局里，"往上两级就是仓库根"（有 src/ 或 assets/）。 */
+function legacyRepoRoot() {
   const up2 = resolve(HERE, '..', '..')
   if (existsSync(join(up2, 'src')) || existsSync(join(up2, 'assets'))) return up2
+  return ''
+}
 
-  const home = process.env.USERPROFILE || process.env.HOME || up2
-  return join(home, '.dsh', 'youhui')
+function storageState(config) {
+  const configuredRoot = String(cfgValue(config, 'projectRoot', '') || '').trim()
+  const anchor = anchorOf(homeDir())
+  const pointer = readPointer(anchor)
+  const legacyRoot = legacyRepoRoot()
+  const picked = pickRoot({ configuredRoot, anchor, legacyRoot, pointer })
+  return {
+    ...picked,
+    anchor, defaultRoot: anchor, legacyRoot,
+    configuredRoot, pointer,
+  }
 }
 
 /** 数据目录第一次用的时候要存在，不然每个 op 都会报"目录不存在" */
@@ -109,9 +128,7 @@ function cfgValue(config, key, fallback) {
 }
 
 function resolveRoot(config) {
-  const raw = String(cfgValue(config, 'projectRoot', '') || '').trim()
-  if (raw) return ensureRoot(isAbsolute(raw) ? raw : resolve(raw))
-  return ensureRoot(defaultRoot())
+  return ensureRoot(storageState(config).root)
 }
 
 function resolvePython(config) {
@@ -291,7 +308,7 @@ async function log(msg) {
   } catch {}
 }
 
-function registerRpc(ctx, getRoot, bridge) {
+function registerRpc(ctx, getRoot, bridge, getStorageState) {
   // 不用 connection.rpc.handle —— 它在当前 DSH 版本会抛
   // "cannot get property webServer without inject"（它取的是 connection 自己的 ctx，
   // 那个 ctx 没声明 webServer）。改为直接在 webServer 上挂路由，自己实现 RPC 协议。
@@ -311,8 +328,155 @@ function registerRpc(ctx, getRoot, bridge) {
       req.on('error', fail)
     })
 
+    /* 存储信息：位置从哪来 + 用量。两段拼起来：Node 知道指针与默认位置，
+       Python 知道文件数与字节数。 */
+    const storageInfoPayload = async () => {
+      const st = getStorageState()
+      let stats = null
+      try {
+        const r = await bridge.call('storageStats', { project_root: st.root })
+        if (r && r.ok) stats = r
+      } catch { /* 读不到用量不影响显示位置 */ }
+      return {
+        ok: true, root: st.root, kind: st.kind,
+        defaultRoot: st.defaultRoot, legacyRoot: st.legacyRoot || '',
+        configuredRoot: st.configuredRoot || '', anchor: st.anchor,
+        stats,
+      }
+    }
+
     const handleOne = async (endpoint, payload) => {
       try {
+        /* ── 存储位置（Node 半边负责：指针、复制目录）── */
+        if (endpoint === 'storageInfo') return await storageInfoPayload()
+
+        if (endpoint === 'storageChange') {
+          const st = getStorageState()
+          const r = await changeStorage({
+            currentRoot: st.root,
+            target: payload?.path,
+            copy: payload?.copy !== false,
+            anchor: st.anchor,
+            configuredRoot: st.configuredRoot,
+            home: homeDir(),
+          })
+          if (!r.ok) return r
+          ensureRoot(r.root)
+          const info = await storageInfoPayload()
+          return { ...info, copied: r.copied || [] }
+        }
+
+        /* ── 导入备份的分片上传 ──
+           浏览器「选择备份文件」拿到的是内容、不是绝对路径。前端把 zip 的字节
+           分片发来，这里写到 <存储位置>/imports/upload-<id>.zip，再把路径交给
+           backupImport。分片 2MB 左右 —— 远小于桥 64MB 的单行上限。 */
+        if (endpoint === 'backupUploadChunk') {
+          const uid = String(payload?.uploadId || '')
+          if (!/^[A-Za-z0-9_-]{1,80}$/.test(uid)) return { ok: false, error: 'uploadId 不合法' }
+          const dir = join(getRoot(), 'imports')
+          const file = join(dir, `upload-${uid}.zip`)
+          const b64 = String(payload?.dataBase64 || '')
+          let buf = null
+          try { buf = Buffer.from(b64, 'base64') } catch { /* 下面统一报 */ }
+          if (!buf) return { ok: false, error: '分片不是合法 base64' }
+          if (buf.length > 8 * 1024 * 1024) return { ok: false, error: '分片太大（上限 8MB）' }
+          try {
+            mkdirSync(dir, { recursive: true })
+            if (payload?.first) writeFileSync(file, buf)
+            else appendFileSync(file, buf)
+            const size = statSync(file).size
+            if (size > 2 * 1024 * 1024 * 1024) return { ok: false, error: '备份文件超过 2GB，太大' }
+            return { ok: true, bytes: size }
+          } catch (e) {
+            return { ok: false, error: `写不进去：${e?.message || e}` }
+          }
+        }
+        if (endpoint === 'backupUploadFinish') {
+          const uid = String(payload?.uploadId || '')
+          if (!/^[A-Za-z0-9_-]{1,80}$/.test(uid)) return { ok: false, error: 'uploadId 不合法' }
+          const file = join(getRoot(), 'imports', `upload-${uid}.zip`)
+          try {
+            const st = statSync(file)
+            if (!st.size) return { ok: false, error: '备份文件是空的' }
+            return { ok: true, path: file, size: st.size }
+          } catch {
+            return { ok: false, error: '没有收到上传的文件' }
+          }
+        }
+
+        /* 打开导出文件所在的文件夹（系统文件管理器）。只认绝对路径。 */
+        if (endpoint === 'openPath') {
+          const p = String(payload?.path || '')
+          if (!p || !isAbsolute(p)) return { ok: false, error: '要打开的路径必须是绝对路径' }
+          let st = null
+          try { st = statSync(p) } catch { return { ok: false, error: '这个路径不存在：' + p } }
+          const dir = st.isDirectory() ? p : dirname(p)
+          try {
+            let cmd = 'xdg-open'
+            if (process.platform === 'win32') cmd = 'explorer.exe'
+            else if (process.platform === 'darwin') cmd = 'open'
+            const ch = spawn(cmd, [dir], { detached: true, stdio: 'ignore' })
+            ch.on('error', () => {})
+            ch.unref()
+            return { ok: true }
+          } catch (e) {
+            return { ok: false, error: `打不开文件夹：${e?.message || e}` }
+          }
+        }
+
+        if (endpoint === 'backupImport') {
+          const st = getStorageState()
+          if (String(st.configuredRoot || '').trim()) {
+            return {
+              ok: false,
+              error: '当前存储位置由插件配置 projectRoot 指定，导入后没法切过去',
+              hint: '到 DSH 的插件设置里把 projectRoot 清空，再回来导入',
+            }
+          }
+          const zipPath = expandHome(payload?.zipPath, homeDir())
+          const target = expandHome(payload?.target, homeDir())
+          if (!zipPath || !isAbsolute(zipPath)) {
+            return { ok: false, error: '备份文件要填绝对路径（例如 D:\\youhui-backup-xxxx.zip）' }
+          }
+          if (!target || !isAbsolute(target)) {
+            return { ok: false, error: '导入位置要填绝对路径（一个空文件夹）' }
+          }
+          let r = null
+          try {
+            r = await bridge.call('backupImport', {
+              project_root: st.root, zip_path: zipPath, target,
+            }, { timeoutMs: 900000 })
+          } finally {
+            // 浏览器上传的临时 zip：用完就删（留一份没意义，还占空间）
+            try {
+              const upDir = resolve(st.root, 'imports') + sep
+              if (resolve(zipPath).startsWith(upDir)) unlinkSync(zipPath)
+            } catch { /* 删不掉也不影响结果 */ }
+          }
+          if (!r?.ok) return r
+          try {
+            writePointer(st.anchor, r.target)
+          } catch (e) {
+            return {
+              ok: false,
+              error: `已解压到 ${r.target}，但写不了位置指针：${e?.message || e}`,
+              hint: '到 设置 → 存储 → 更改位置 手动指到这个文件夹',
+            }
+          }
+          const info = await storageInfoPayload()
+          return {
+            ...info,
+            imported: { files: r.files, projects: r.projects, target: r.target },
+          }
+        }
+
+        if (endpoint === 'backupExport') {
+          const payload2 = (payload && typeof payload === 'object') ? payload : {}
+          return await bridge.call('backupExport', {
+            project_root: getRoot(), ...payload2,
+          }, { timeoutMs: 900000 })
+        }
+
         if (endpoint === 'image') {
           const raw = payload?.path
           if (typeof raw !== 'string' || !raw) {
@@ -394,7 +558,10 @@ function registerRpc(ctx, getRoot, bridge) {
           }
           const prep = await bridge.call('genPrep', {
             project_root: getRoot(),
-            pid, node_id: nodeId, mock: payload?.mock === true,
+            pid, node_id: nodeId,
+            // 只有明确给了布尔值才覆盖；否则让后端按设置页那个 MOCK 开关算
+            // （以前这里恒传 true/false，等于每次都在覆盖设置页）
+            ...(typeof payload?.mock === 'boolean' ? { mock: payload.mock } : {}),
           })
 
           // 没连参考图 = 纯文生图。genPrep 会回 ok:false + noRefs，
@@ -413,6 +580,9 @@ function registerRpc(ctx, getRoot, bridge) {
             provider: prep.provider || '',
             size: prep.size || '',
             resolution: prep.resolution || '',
+            // 这次要出什么：image / video / audio（卡片上选的）
+            kind: prep.kind || 'image',
+            duration: prep.duration || '',
             n: prep.n || 1,
           }
           // 只有明确要求时才带 mock —— 不带 = 跟随设置页那个开关。
@@ -498,7 +668,7 @@ export function apply(ctx, config) {
   ctx.tools.register(makeRecipesTool(ctx, getRoot, bridge))
   ctx.tools.register(makeProjectsTool(ctx, getRoot, bridge))
   ctx.tools.register(makeGenerateTool(ctx, getRoot, bridge, mockDefault))
-  registerRpc(ctx, getRoot, bridge)
+  registerRpc(ctx, getRoot, bridge, () => storageState(config))
 
   ctx.logger?.info?.(`[游绘] 项目目录 ${getRoot()} · python ${getPython()}`)
 }
