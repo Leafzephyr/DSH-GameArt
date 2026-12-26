@@ -1,0 +1,88 @@
+{
+  "name": "@local/dsh-youhui",
+  "version": "0.8.1",
+  "type": "module",
+  "description": "游绘 · 面向 2D 游戏美术的 DSH 画布插件：参考图连线生图、素材管理、档案追溯",
+  "author": "Leafzephyr",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Leafzephyr/DSH-GameArt.git"
+  },
+  "homepage": "https://github.com/Leafzephyr/DSH-GameArt#readme",
+  "bugs": {
+    "url": "https://github.com/Leafzephyr/DSH-GameArt/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "game-art",
+    "canvas",
+    "image-generation",
+    "concept-art",
+    "unity"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "client-src",
+    "cordis.patch.yml",
+    "lib",
+    "locale",
+    "docs",
+    "icon.svg",
+    "test-render.mjs",
+    "NOTICE.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.0",
+    "@deepseek-ai/dsh-tools": ">=0.1.2-alpha.1",
+    "@deepseek-ai/schemastery": "^3.18.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node test-render.mjs && node lib/bridge.test.mjs",
+    "test:render": "node test-render.mjs",
+    "test:bridge": "node lib/bridge.test.mjs",
+    "test:storage": "node lib/storage.test.mjs",
+    "test:py": "python lib/test_split.py && python lib/test_workbench.py && python lib/test_assets.py && python lib/test_models.py && python lib/test_media.py && python lib/test_preview.py && python lib/test_env.py && python lib/test_storage.py && python lib/test_trash.py && python lib/test_mjparams.py && python lib/test_stack.py && python lib/test_styles.py"
+  }
+}

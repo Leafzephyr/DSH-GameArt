@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <!-- 游绘：一支斜置的画笔，笔尖落下一点颜色。
+       只有两个主体（笔 + 落点），36px 下不糊。 -->
+  <path d="M9 28.2 L23.4 10.6"
+        stroke="#7fa6c9" stroke-width="4.6" stroke-linecap="round"/>
+  <path d="M23.4 10.6 L26.6 8.2"
+        stroke="#b8d4e6" stroke-width="4.6" stroke-linecap="round"/>
+  <circle cx="28.4" cy="26.2" r="3.2" fill="#8fb4cf"/>
+  <path d="M6.5 32.2 h23" stroke="#5f7c93" stroke-width="1.8"
+        stroke-linecap="round" opacity=".45"/>
+</svg>
