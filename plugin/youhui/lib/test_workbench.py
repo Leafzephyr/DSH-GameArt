@@ -86,7 +86,7 @@ def main() -> int:
               f"nodeTypes 不对：{ids}")
         wb = next((t for t in r.get("types") or [] if t["id"] == "workbench"), {})
         ops = {o["id"]: o for o in wb.get("ops") or []}
-        check(list(ops) == ["split"], f"工作台的活不对：{list(ops)}")
+        check(list(ops) == ["split", "idle"], f"工作台的活不对：{list(ops)}")  # idle = 能力插件「角色待机」
 
         # 每个 op 必须带完整声明：前端照着画卡片，缺一项就画不出来
         for oid, o in ops.items():

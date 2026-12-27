@@ -161,7 +161,8 @@ export function makeBridge({ dir, python, log }) {
    */
   function generate(payload = {}, opts = {}) {
     return new Promise((resolve) => {
-      const child = spawn(py(), [join(dir, 'generate_once.py')], {
+      // 长任务脚本默认是生图 generate_once.py；其它长任务（例如 idle_once.py）可指定
+      const child = spawn(py(), [join(dir, opts.script || 'generate_once.py')], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
       })

@@ -32,4 +32,6 @@ window.__ModuleLoader__.load({
        右键菜单在 apply 层注册，拿不到 Studio 内部 state，用这个做桥。
        Studio 每次切项目时同步一次。 */
     let CURRENT_PID = ''
-
+    /* 当前右侧栏「游绘」所在的对话会话 id（Studio 从 slot props.sessionId 同步）。
+       「角色待机」卡片点开始制作时用它，把任务发回当前会话的 DSH Agent。 */
+    let CURRENT_SESSION_ID = ''

@@ -52,7 +52,7 @@
           return () => { openCanvasFn = null }
         }, [])
         if (!open || !pid) return null
-        const node = h(Canvas, { pid, onClose: () => setOpen(false) })
+        const node = h(Canvas, { pid, sessionId: CURRENT_SESSION_ID, onClose: () => setOpen(false) })
         // 挂到 body 才算真全屏：不受侧栏/主区/overlayLayer 任何容器限制
         return createPortal ? createPortal(node, document.body) : node
       }

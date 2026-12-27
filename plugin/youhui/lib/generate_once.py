@@ -129,16 +129,24 @@ def _refs_to_uris(root: str, refs: list) -> tuple[list, list]:
 
 def _add_to_canvas(root: str, pid: str, files: list, stage: str = "draft",
                    birth: dict | None = None,
-                   gen_node_id: str = "", size_hint: tuple | None = None) -> list:
+                   gen_node_id: str = "", size_hint: tuple | None = None,
+                   sizes: dict | None = None, group_name: str = "",
+                   no_group: bool = False) -> list:
     """
-    把刚生成的图建成画布节点，并写下出生档案。
+    把刚生成/产出的文件建成画布节点，写下出生档案，并把**这一次的全部结果自动打成一个分组**
+    （用户 2026-12-28：每次生成的内容自动分成一组，下次再点生成排版好同样分成另一组）。
+
+    - 结果节点放在锚点卡片（gen_node_id）右边一列；整组框（含标题留白）作为一个整体找位置：
+      已有节点和已有分组框都避开 → 同一张卡片再生成一次，新的一组落在上一组下面。
+    - 分组是几何容器（节点中心在框内即属于该组），组名 = group_name 或「生成结果 · MM-DD HH:MM」；
+      重名自动加 #2。
+    - sizes: {相对路径: (宽, 高)} —— 一次挂多个尺寸不同的文件时逐个给尺寸提示。
+    - no_group=True 可关掉自动分组（兼容旧行为/测试）。
 
     为什么不复用 studio.py：那个是独立进程，多一次 spawn 没意义。
     这里只要「文件路径 → assetId」这一步，复制过来更直接。
 
     birth: 出生信息（配方/预设/槽位/模型/参数/提示词/时间/参考图）。
-     gen_node_id: 如果来自画布上的生图卡片，结果排在卡片右边并连一条线
-                  —— 让「卡片 → 结果」在画布上看得见，而不是凭空多出几张图。
     """
     try:
         import projects as projlib
@@ -158,14 +166,11 @@ def _add_to_canvas(root: str, pid: str, files: list, stage: str = "draft",
         import time as _t
         batch = _t.strftime("b%Y%m%d-%H%M%S")
 
-        # 结果摆在卡片右边；y 从卡片顶部往下排
         card = None
         if gen_node_id:
             card = next((n for n in proj.get("nodes") or []
                          if n.get("id") == gen_node_id), None)
 
-        out = []
-        # 先把文件 → assetId 都解析出来（下面的「结果叠」要一次拿到全部）
         resolved = []
         for fp in files:
             rel = str(fp).replace("\\", "/").lstrip("/")
@@ -175,26 +180,78 @@ def _add_to_canvas(root: str, pid: str, files: list, stage: str = "draft",
         if not resolved:
             return []
 
-        # ══ 一次出多张 → 只放**一个「结果叠」节点** ══
-        #
-        # MJ 一次固定 4 张（n>1 的模型也一样）。以前 4 张就是 4 个节点横排，
-        # 多跑几次满屏都是图。现在 4 张叠成一张卡片：列表里只占一个节点，
-        # 角标写「4」，点角标展开看全部、点其中一张设为首图。
-        #
-        # 存法：还是一个 asset 节点（type=asset，kind=image）—— 不用加节点类型，
-        # 差异放数据（ADR-0009）：
-        #   node.assetId      = 当前「首图」的 assetId（渲染/引用都用它，老代码全兼容）
-        #   node.params.stack = 这一组全部 assetId（顺序 = 生成顺序）
-        #   node.params.active= 首图下标
-        # 素材库里 4 张图还是各自独立的素材（不合并、不删）。
+        # ══ 一次出多张图 → 只放**一个「结果叠」节点** ══
+        # 存法：还是一个 asset 节点（type=asset，kind=image）—— 不用加节点类型，差异放数据（ADR-0009）：
+        #   node.assetId = 首图；node.params.stack = 全部 assetId；node.params.active = 首图下标
         try:
-            import store as _st
             from pathlib import Path as _Path
-            only_images = all(_st.media_of(_Path(os.path.join(root, rel))) == "image"
-                             for rel, _ in resolved)
+            only_images = all(store.media_of(_Path(os.path.join(root, rel))) == "image"
+                              for rel, _ in resolved)
         except Exception:                                          # noqa: BLE001
             only_images = False
-        if len(resolved) > 1 and only_images:
+        is_stack = len(resolved) > 1 and only_images
+
+        def _dims(sh):
+            w, h = 200.0, 200.0
+            try:
+                if sh and len(sh) == 2 and float(sh[1]) > 0:
+                    asp = float(sh[0]) / float(sh[1])
+                    w = 220.0
+                    h = max(60.0, round(w / asp, 1))
+            except Exception:                                      # noqa: BLE001
+                pass
+            return w, h
+
+        specs = []
+        if is_stack:
+            w, h = _dims(size_hint)
+            specs.append({"rel": resolved[0][0], "aid": resolved[0][1], "w": w, "h": h,
+                          "stack": [aid for _, aid in resolved]})
+        else:
+            for rel, aid in resolved:
+                sh = None
+                if isinstance(sizes, dict):
+                    sh = sizes.get(rel) or sizes.get(os.path.basename(rel))
+                if not sh:
+                    sh = size_hint
+                w, h = _dims(sh)
+                specs.append({"rel": rel, "aid": aid, "w": w, "h": h})
+
+        # ══ 自动分组：整组框作为一个整体找位置（已有节点 + 已有分组框都避开）══
+        SIDE, TOP, BOTTOM, ROW_GAP = 28.0, 44.0, 28.0, 24.0
+        do_group = (not no_group) and bool(specs)
+        group_box = None
+        if do_group:
+            # 横向排版：这次的全部结果并排成一行（每条一列），组框宽 = 各列宽之和 + 间距
+            COL_GAP = 24.0
+            gw = (SIDE * 2 + sum(s["w"] for s in specs)
+                  + COL_GAP * (len(specs) - 1))
+            gh = TOP + max(s["h"] for s in specs) + BOTTOM
+            gx = gy = None
+            if card:
+                gx, gy = projlib.place_group_beside(
+                    proj.get("nodes") or [], card, gw, gh,
+                    left_pad=SIDE, top_pad=TOP, gap=40.0, row_gap=ROW_GAP)
+            if gx is None:
+                gx, gy = projlib.free_spot(proj, gw, gh)
+            cx = gx + SIDE
+            for s in specs:
+                s["x"] = round(cx, 1)
+                s["y"] = round(gy + TOP, 1)
+                cx += s["w"] + COL_GAP
+            group_box = {"x": round(gx, 1), "y": round(gy, 1),
+                         "w": round(gw, 1), "h": round(gh, 1)}
+        else:
+            for s in specs:
+                x = y = None
+                if card:
+                    x, y = _place_beside_card(proj.get("nodes") or [], card, s["w"], s["h"])
+                    if x is None:
+                        x, y = projlib.free_spot(proj, s["w"], s["h"])
+                s["x"], s["y"] = x, y
+
+        out = []
+        for s in specs:
             arc = None
             try:
                 import archive as arcmod
@@ -202,73 +259,49 @@ def _add_to_canvas(root: str, pid: str, files: list, stage: str = "draft",
                 arc["birth"]["batch"] = batch
             except Exception:                                      # noqa: BLE001
                 arc = None
-            w, h = 220.0, 220.0
-            if size_hint and size_hint[1]:
-                asp = size_hint[0] / float(size_hint[1])
-                h = max(60.0, round(w / asp, 1))
-            x = y = None
-            if card:
-                # 不压住已有节点：卡片右边一列往下找空位（见 _place_beside_card）
-                x, y = _place_beside_card(proj.get("nodes") or [], card, w, h)
-                if x is None:
-                    x, y = projlib.free_spot(proj, w, h)
-            stack_ids = [aid for _, aid in resolved]
-            node = projlib.add_node(
-                pid, stack_ids[0], x=x, y=y, w=w, h=h,
-                stage=stage if stage in projlib.STAGE_IDS else "draft",
-                archive=arc,
-                extra={"params": {"stack": stack_ids, "active": 0, "count": len(stack_ids)}})
-            if node:
-                if card:
-                    projlib.add_edge(pid, card["id"], node["id"])
-                out.append({"id": node["id"], "assetId": node["assetId"],
-                            "file": resolved[0][0], "stage": node["stage"],
-                            "x": node["x"], "y": node["y"], "w": node["w"], "h": node["h"],
-                            "count": len(stack_ids), "files": [rel for rel, _ in resolved],
-                            "batch": batch, "stack": True})
-            return out
-
-        idx = 0
-        for rel, aid in resolved:
-            arc = None
-            try:
-                import archive as arcmod
-                arc = arcmod.normalize(birth)
-                arc["birth"]["batch"] = batch
-            except Exception:
-                arc = None
-
-            w, h = 200.0, 200.0
-            if size_hint and size_hint[1]:
-                asp = size_hint[0] / float(size_hint[1])
-                w = 220.0
-                h = max(60.0, round(w / asp, 1))
-
-            x = y = None
-            if card:
-                # 每放一张都重新找空位（上一张已经进 proj 了，下一张会排在它下面）
-                x, y = _place_beside_card(proj.get("nodes") or [], card, w, h)
-                if x is None:
-                    x, y = projlib.free_spot(proj, w, h)
-
-            node = projlib.add_node(pid, aid, x=x, y=y, w=w, h=h,
+            extra = None
+            if s.get("stack"):
+                ids = s["stack"]
+                extra = {"params": {"stack": ids, "active": 0, "count": len(ids)}}
+            node = projlib.add_node(pid, s["aid"], x=s["x"], y=s["y"], w=s["w"], h=s["h"],
                                     stage=stage if stage in projlib.STAGE_IDS else "draft",
-                                    archive=arc)
-            if node:
-                # add_node 写盘后把这张也记进 proj，下一张才会避开它
-                proj.setdefault("nodes", []).append(node)
-                if card:
-                    projlib.add_edge(pid, card["id"], node["id"])
-                out.append({"id": node["id"], "assetId": node["assetId"],
-                            "file": rel, "stage": node["stage"],
-                            "x": node["x"], "y": node["y"],
-                            "w": node["w"], "h": node["h"],
-                            "batch": batch})
-                idx += 1
+                                    archive=arc, extra=extra)
+            if not node:
+                continue
+            if card:
+                projlib.add_edge(pid, card["id"], node["id"])
+            e = {"id": node["id"], "assetId": node["assetId"], "file": s["rel"],
+                 "stage": node["stage"], "x": node["x"], "y": node["y"],
+                 "w": node["w"], "h": node["h"], "batch": batch}
+            if s.get("stack"):
+                e.update({"count": len(s["stack"]), "files": [r for r, _ in resolved],
+                          "stack": True})
+            out.append(e)
+
+        # 整组框（最后加，节点已在盘上）
+        if do_group and out and group_box:
+            try:
+                base = str(group_name or "").strip() or ("生成结果 · " + _t.strftime("%m-%d %H:%M"))
+                proj2 = projlib.load(pid) or proj
+                existing = {str(n.get("name") or "") for n in (proj2.get("nodes") or [])
+                            if (n.get("type") or "") == "group"}
+                nm = base
+                k = 2
+                while nm in existing:
+                    nm = f"{base} #{k}"
+                    k += 1
+                grp = projlib.add_typed_node(
+                    pid, "group", params={"auto": True, "role": "results"},
+                    x=group_box["x"], y=group_box["y"], w=group_box["w"], h=group_box["h"],
+                    stage=stage if stage in projlib.STAGE_IDS else "draft", name=nm)
+                if grp:
+                    for e in out:
+                        e["group"] = {"id": grp["id"], "name": nm}
+            except Exception:                                      # noqa: BLE001
+                pass
         return out
     except Exception:
         return []
-
 
 def _overlaps(x, y, w, h, nodes, margin=12.0):
     """薄壳：真正的实现在 projects.overlaps（studio 的拆图结果也用同一套摆放）。"""

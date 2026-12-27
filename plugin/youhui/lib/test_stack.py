@@ -86,9 +86,19 @@ def main() -> int:
         check(len(out) == 1, f"4 张应该只加 1 个节点，实际 {len(out)}")
         check(bool(out and out[0].get("stack")), f"没标成叠：{out}")
         p = projlib.load(pid)
-        new_nodes = [n for n in p["nodes"] if n.get("id") != cid]
-        check(len(new_nodes) == 1, f"项目里应只多 1 个节点，实际 {len(new_nodes)}")
+        added_nodes = [n for n in p["nodes"] if n.get("id") != cid]
+        groups = [n for n in added_nodes if (n.get("type") or "") == "group"]
+        new_nodes = [n for n in added_nodes if (n.get("type") or "") != "group"]
+        check(len(new_nodes) == 1, f"项目里应只多 1 个结果节点，实际 {len(new_nodes)}")
+        check(len(groups) == 1, f"一次生成的结果应自动打成一个分组，实际 {len(groups)} 个分组")
         st = new_nodes[0]
+        if groups:
+            g0 = groups[0]
+            ccx, ccy = st["x"] + st["w"] / 2, st["y"] + st["h"] / 2
+            check(g0["x"] <= ccx <= g0["x"] + g0["w"] and g0["y"] <= ccy <= g0["y"] + g0["h"],
+                  f"分组框应包住结果节点：group={g0} node={st['x'], st['y'], st['w'], st['h']}")
+            check("生成结果" in str(g0.get("name") or ""), f"自动分组应有名字：{g0.get('name')}")
+            check((g0.get("params") or {}).get("auto") is True, f"自动分组应带 params.auto：{g0.get('params')}")
         stack = (st.get("params") or {}).get("stack") or []
         check(len(stack) == 4, f"params.stack 应 4 个，实际 {len(stack)}: {st.get('params')}")
         check((st.get("params") or {}).get("active") == 0, "active 初始应为 0")
@@ -148,7 +158,7 @@ def main() -> int:
         ids = {a.get("id") for a in store.scan()}
         check(all(s in ids for s in stack), f"删了叠节点后素材不该没：{stack}")
 
-        # ---- 8. 新结果不压住旧结果：同一张卡片再生成一次，排在旧结果下面 ----
+        # ---- 8. 新结果不压住旧结果：同一张卡片再生成一次，横向排在旧结果右边（同一行）----
         def gen4(tag: str):
             fs = []
             for i in range(4):
@@ -159,6 +169,7 @@ def main() -> int:
                                                birth=birth, gen_node_id=cid,
                                                size_hint=(72, 108))
 
+        groups_before = [n for n in projlib.load(pid)["nodes"] if (n.get("type") or "") == "group"]
         out2 = gen4("20261227-020000")
         p3 = projlib.load(pid)
         n2 = next(n for n in p3["nodes"] if n["id"] == out2[0]["id"])
@@ -166,6 +177,18 @@ def main() -> int:
         check(not generate_once._overlaps(n2["x"], n2["y"], n2["w"], n2["h"], others2, margin=0),
               f"新结果压到了已有节点：({n2['x']},{n2['y']})")
         check(n2["x"] >= 400, f"新结果应在卡片右边：{n2['x']}")
+        gs2 = sorted([n for n in p3["nodes"] if (n.get("type") or "") == "group"],
+                     key=lambda n: (n["y"], n["x"]))
+        check(len(gs2) == len(groups_before) + 1,
+              f"这次生成应另起一个分组（{len(groups_before)} → {len(groups_before) + 1}），实际 {len(gs2)}")
+        if len(gs2) == len(groups_before) + 1 and len(gs2) >= 2:
+            g1, g2 = gs2[-2], gs2[-1]
+            check(g2["x"] >= g1["x"] + g1["w"], f"新分组应在旧分组右边（横向排版）：g1={g1['x']}+{g1['w']} g2={g2['x']}")
+            check(abs(g2["y"] - g1["y"]) < 1.0, f"新分组应与旧分组同一行：g1.y={g1['y']} g2.y={g2['y']}")
+            check(not (g2["x"] < g1["x"] + g1["w"] and g2["x"] + g2["w"] > g1["x"]
+                       and g2["y"] < g1["y"] + g1["h"] and g2["y"] + g2["h"] > g1["y"]),
+                  "新分组框压到了旧分组框")
+            check((g2.get("name") or "") != (g1.get("name") or ""), f"两次分组名不该相同：{g1.get('name')} / {g2.get('name')}")
         # 在结果旁边放一个旧结果（模拟「以前生成的那一叠」正好占着卡片右边）
         old = {"id": "oldstack", "type": "asset", "x": n2["x"], "y": n2["y"],
                "w": n2["w"], "h": n2["h"]}
@@ -177,24 +200,29 @@ def main() -> int:
         check(not generate_once._overlaps(n2b["x"], n2b["y"], n2b["w"], n2b["h"], others2, margin=0),
               f"旧结果挡在右边时，新结果压上去了：new=({n2b['x']},{n2b['y']}) "
               f"old=({n2['x']},{n2['y']})")
-        check(n2b["x"] == n2["x"] and n2b["y"] >= n2["y"] + n2["h"] + 12,
-              f"新结果应排在旧结果下面同一列：new=({n2b['x']},{n2b['y']})")
+        check(n2b["x"] > n2["x"] and abs(n2b["y"] - n2["y"]) < 1.0,
+              f"新结果应横向排在旧结果右边同一行：new=({n2b['x']},{n2b['y']}) old=({n2['x']},{n2['y']})")
+        gs2b = sorted([n for n in projlib.load(pid)["nodes"] if (n.get("type") or "") == "group"],
+                      key=lambda n: (n["y"], n["x"]))
+        check(len(gs2b) == len(gs2) + 1, f"再生成一次应再多一个分组：{len(gs2)} → {len(gs2b)}")
 
-        # 再生成一次 → 排在第二张下面（不压住前两张）
+        # 再生成一次 → 再往右排（不压住前面的组）
         out3 = gen4("20261227-020100")
         p4 = projlib.load(pid)
         n3 = next(n for n in p4["nodes"] if n["id"] == out3[0]["id"])
         others = [n for n in p4["nodes"] if n["id"] != n3["id"]]
         check(not generate_once._overlaps(n3["x"], n3["y"], n3["w"], n3["h"], others, margin=0),
               f"第三组压到了已有节点：({n3['x']},{n3['y']})")
-        check(n3["y"] >= n2b["y"] + n2b["h"] + 12, f"第三组应在第二组下面：{n3['y']} vs {n2b['y']}")
+        check(n3["x"] > n2b["x"] and abs(n3["y"] - n2b["y"]) < 1.0,
+              f"第三组应横向排在第二组右边：{n3['x']} vs {n2b['x']}")
+        gs3 = [n for n in p4["nodes"] if (n.get("type") or "") == "group"]
+        check(len(gs3) == len(gs2b) + 1, f"第三次生成应再起一个分组（{len(gs2b)} → {len(gs2b) + 1}），实际 {len(gs3)}")
 
         # 一列被占满（一个很长的挡路节点）→ 换到右边新的一列
-        blocker = {"id": "blk", "type": "asset", "x": n2["x"], "y": 0, "w": 220, "h": 99999}
+        blocker = {"id": "blk", "type": "asset", "x": 400, "y": 0, "w": 220, "h": 99999}
         bx, by = generate_once._place_beside_card(
-            [dict(n) for n in p4["nodes"]] + [blocker],
-            {"x": 0, "y": 0, "w": 360, "h": 250}, 220, 330)
-        check(bx is not None and bx >= n2["x"] + 220 + 30, f"整列被挡时应换到右边一列：{bx}")
+            [blocker], {"x": 0, "y": 0, "w": 360, "h": 250}, 220, 330)
+        check(bx is not None and bx >= 400 + 220 + 30, f"整列被挡时应换到右边一列：{bx}")
         check(by == 0, f"新列应从卡片顶部开始：{by}")
 
         # 分组框不算障碍（结果可以落在分组范围里）

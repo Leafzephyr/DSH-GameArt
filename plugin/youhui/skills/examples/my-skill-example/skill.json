@@ -1,0 +1,7 @@
+{
+  "id": "my-skill-example",
+  "name": "示例 · 我的拆层法",
+  "description": "复制到 <数据根>/skills/psd/ 下改名改提示词即可试用；这里只是最小可用骨架。",
+  "version": "1.0",
+  "method": "extract"
+}

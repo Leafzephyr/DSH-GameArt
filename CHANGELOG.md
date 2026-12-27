@@ -8,6 +8,211 @@
 
 ---
 
+## 0.9.0 — 2026-12-27
+
+### 新增：能力插件（画布上的功能卡片，可开可关）+ 插件面板
+
+- **能力插件** = 一个工作台 op + 元数据 + 开关（ADR-0012）。不新增节点类型。
+  开关存 `<数据根>/data/capabilities.json`（`{"disabled": [...]}`）。
+- 底栏新增 **🧩 插件** 面板：列出内置能力插件（🦴 角色待机 / ✂ 拆图），每条带一句说明和
+  「已开启 · 已关闭」开关。
+- 关掉一个插件：**加节点菜单里不列它**；画布上已有的卡片变成「**已关闭**」+ 一键「启用」，
+  不能运行。后端 `nodeAdd` / `workbenchRun` / `idlePrep` 同样拒绝（不只靠界面）。
+- 新 op：`capList` / `capSetEnabled` / `idlePrep`；`nodeTypes` 的 workbench op 带 `enabled`。
+- 长任务走独立进程：`bridge.generate` 新增 `opts.script`；`workbenchRun` 端点先问 `idlePrep`，
+  是角色待机卡片就调 `idle_once.py`（不堵常驻 worker），否则走原来的短操作（拆图）。
+- 插件商店（发现 / 安装 / 自建上架）还没做 —— 先把契约定下来。
+
+### 新增：第一个能力插件「角色待机」——原画 → 分层 → Godot 骨骼呼吸待机
+
+- 卡片（工作台 op `idle`）：连入一张角色立绘；参数 分层（从底到顶，逗号分隔，最多 10 层）/ 拆层档位
+  (1K/2K) / 画风补充；按钮「开始拆层」。
+- **拆层 = 逐层抠补**（2026-12-27 晚改成参考做法）：每层单独调一次 APIMart
+  **`nano-banana-3-ext`** 参考图编辑（要透明底 PNG），一次一层。一层一张提示词，写明
+  目标 / 要保住什么 / 要彻底去掉什么 / 被挡住的隐藏部分怎么补（`idle_kit.LAYER_NOTES`，
+  都是我们自己写的，没抄第三方 skill）。
+  - 7 个标准层名（后披风 / 双腿与脚 / 左臂 / 前斗篷躯干 / 头部 / 法杖与纸符 / 右臂，+ 前裳垂布）
+    有各自的提示词；名字按关键字套用。
+  - 首次返回按原画尺寸对齐（缩放到源画布）、alpha ≤6 清零、去掉 <24 像素的孤立碎片。
+  - 已存在的层（断点续跑）不重复提交；每层任务号都记在 manifest。
+- 本地打包（不再花钱）：分层 **PSD**（自写 `psdpack.py`：RGB 8bit v1、alpha 通道、luni 中文
+  层名）、`manifest.json`（层序 / 包围盒 / 任务号 / 费用）、`rig.json`、**Godot 4.5 工程**
+  （自写 `godot_idle.py`：Bone2D 骨链 + 每层 Sprite2D；**显式 z_index 按层序**（否则 DFS 绘制
+  会把躯干盖在头上——踩过）；根部接地不动，躯干起伏，头 / 双臂 / 披风 / 前裳延迟轻摆，
+  **法杖挂在右臂骨下**；`idle_actor.gd`：空格暂停、R 复位、↑↓振幅、←→速度）、
+  **实机预览 MP4**（先 `--headless --import` 再 Godot Movie Maker 真实渲染 → ffmpeg H.264；
+  空白帧会报「画面是空的」不冒充成功）。
+- 完成后把 **分层 PSD 与预览 MP4** 登记成素材，挂在卡片右边并连回卡片；拆层拼图只在输出目录（`preview.png`），不显示在画布上（2026-12-27 用户：没用、不能调整）。
+- **真实测试（用户指定模型与图，幽灵船夫 853×1280）**：
+  - 第一轮 7 层 × 1 次 = 7 次调用；发现层序错（右臂压住袖口、头被盖）＋ 缺前裳垂布 ＋
+    躯干左侧被手臂压住没补全。第二轮 +2 次（前裳垂布 + 重抠躯干）；重抠躯干把斗篷画宽了
+    → 撤回，改回第一轮躯干 + **新层序**。
+  - **最终层序（从底到顶）**：后披风 → 双腿与脚 → 前裳垂布 → 左臂 → 法杖与纸符 → 右臂 →
+    前斗篷躯干 → 头部。（袖口盖右臂上臂；右手压法杖；左臂在斗篷后；头在斗篷前。）
+  - 共 9 次调用，每次结算 **$0.012**，合计 **$0.108**；8 层，853×1280。
+  - Godot 4.5.1：`--headless --import` 通过；verify → `bones=8 moved=7 returned=8 period=3.600`；
+    预览 MP4 86 帧 / 24fps / 3.58s。
+  - 旧的一次性 `layer_decomposition` 路径保留（`mode=decompose`，1 次调用 7 张）但不再默认；
+    `idlePrep` 返回 `mode=extract`。详见 `.scratch/role-idle/spec.md`。
+- 修：Godot 里 Bone2D 的嵌套路径 / 局部坐标（法杖挂右臂下要按父骨算相对位置）；
+  `idle_video` 渲染前自动 import、空画面检测。
+- 新增文件：`src/capplugins.py`；`plugin/youhui/lib/{idle_kit,idle_once,psdpack,godot_idle,idle_video}.py`、
+  `test_capplugins.py`。
+
+### 新增（2026-12-27 晚）：第二个能力插件「PSD 编辑」（PhotoCraft）+ 改好的 PSD 直接重做待机（不花钱）
+
+- **成本痛点**：分层哪里不对就得重调 API，费钱又慢。现在 PSD 自己改、改完直接重建。
+- 新能力插件 `psd_edit`（🎨 PSD 编辑）：**外部的开源 PSD 编辑器 PhotoCraft**
+  （https://github.com/storytold/photocraft ，MIT OR Apache-2.0，纯 Rust 桌面应用）当外部工具用：
+  - 画布上每张 **PSD 素材卡片** 底部出现两个小按钮：**「🎨 PhotoCraft 编辑」** 与 **「↻ 重做待机」**；
+  - 点「PhotoCraft 编辑」→ 后端 `psdOpen` 用本机 PhotoCraft 打开这张 PSD
+    （可执行文件找法：env `YOUHUI_PHOTOCRAFT` → `<数据根>/tools/photocraft/*.exe`；
+    没有安装就回一句「还没装 + 下载地址」）；**只在点时启动，不常驻**；
+  - 在 PhotoCraft 里改完保存回同一个 PSD（画布上的缩略图跟着刷新）；插件面板里可关掉它（关掉后按钮不出现，后端 `psdOpen` 也拒绝）；
+  - 不打包 PhotoCraft 本体（~216MB portable zip，用户自己装到数据根 tools/photocraft；许可证允许分发但不必要）。
+- **「↻ 重做待机」**（新接口 `idleFromPsd` + `idleFromPsdPrep`）：读这张 PSD 的**可见图层**
+  （`psd-tools`，顺序 = PSD 从底到顶，名字套 `layer_name` 关键字）→ 星星层 PNG → 复用同一个
+  `godot_idle.build_godot`（骨骼 / z_index / verify）→ Movie Maker 重录预览 MP4；**不调任何模型、
+  0 费用**。输出新目录、新结果节点（拼图 / PSD / MP4）挂回画布。需要 `psd-tools`（已加进 requirements.txt）。
+- 修 v2 的两个袖口：右袖口是抠 torso 时把袖口洞填成了不透明黑块 → 本地把洞区域清透明，
+  后面的 arm_r 透出来；左袖口是 cape 层溢到了原画的亮背景缝里 → 本地按原画亮部清零。
+  **都是本地 alpha 修正（原画 → 层），没有再调 API**。重建 PSD / Godot / MP4 并刷新画布素材与缩略图。
+- 新文件（无）：全在 `studio.py`（`psdOpen` / `idleFromPsdPrep`）、`capplugins.py`（`psd_edit`）、
+  `idle_once.py`（`mode=from_psd`）、`40-canvas.js`（PSD 卡片按钮 + 处理函数）。
+
+### 调整（2026-12-27 晚）：「角色待机」卡片文案去写死模型 + 模型可选 / 「质量」改名 / 画风补充真生效
+
+- 卡片说明不再写死某个模型名和价格（也说不上「第三方的模型」）：只说「逐层抠补成对齐的透明层…每层调一次图像模型（按张计费）」。
+- 新增 **模型** 下拉：选项来自设置里勾选过的图像模型（值 = `供应商|模型`，`nodeTypes` 里动态补全）；`idlePrep` 按所选 provider/model 下发，不再写死 apimart / nano-banana-3-ext。默认仍是配置里有 `nano-banana-3-ext` 就用它，否则第一个勾选的图像模型。
+  - 注意：逐层抠补的请求体目前按 APIMart 异步图像编辑的字段发（`background=transparent` / `output_format=png` / `aspect_ratio` / `resolution` / `image_urls`）；选到协议不同的供应商/模型会报错（如实显示），别的供应商适配器还没写。
+- 「拆层档位」改名 **质量**（值仍是 1K / 2K）。
+- 「画风补充」以前只在旧的一次性整图模式生效、逐层模式里没用 → 现在非空时追加到**每一层**的抠补提示词末尾（`ARTIST'S STYLE NOTE …`）。
+- 「分层」本来就是可编辑的 text 输入（会真的按字面逐项拆）；补清楚它的含义见下。跑完不再挂拼图（上一轮）。
+
+### 新增（2026-12-27 晚）：角色待机「AI 识图规划」—— 视觉模型看图给分层 + DeepSeek 识图配置
+
+- 之前分层清单是写死的/手填的（不认识新图）。现在卡片多一个 **「✨ AI 识图规划」** 按钮：
+  视觉模型看连入的原画 → 输出**从底到顶的分层方案**（4–10 层，含遮挡说明）→ **自动填进卡片的「分层」**；
+  确认/修改后再点「开始拆层」。规划只调一次视觉模型，不抠图、不产生图像模型费用。
+- **识图模型配置**在底栏「🧩 插件」面板里（「识图模型 · 角色待机」）：接口地址 / 模型 / API Key（password 框）。
+  默认接 **DeepSeek**：`https://api.deepseek.com`，模型 `deepseek-flash`（官方视觉模型，OpenAI 兼容
+  `/chat/completions`，图片按 `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,…"}}` 放进
+  user 内容的块数组 —— 2026-12 官方《图像理解》指南）。**Key 由用户自己填**，只写本机
+  `<数据根>/config/vision.json`，任何接口都不回显原文（`visionConfigGet` 只给 `hasKey`）；可「清除 Key」。
+- 没配置 Key：卡片提示「未配置识图模型 → 🧩 插件；或直接问我」；点按钮会返回「还没配置识图模型的 API Key…
+  或在对话里把原画发给我，我来帮你规划」。**没配也能用**：在对话里发图让 agent 写分层。
+- 新 ops：`visionConfigGet` / `visionConfigSave`；index.js 新端点 `idlePlan` → `idlePrep` →
+  `bridge.generate(script='idle_plan_once.py', timeout=300s)`。
+- 新文件：`plugin/youhui/lib/idle_vision.py`（配置读写 + 调 DeepSeek 视觉接口 + 解析 JSON 层名）、
+  `idle_plan_once.py`、`test_vision.py`（配置/不回显 key/解析层名/提示词要点；不联网）。
+- 未做真实 DeepSeek 调用（等用户填 key 自己测）；目前只接了 DeepSeek 一家视觉模型。
+- 2026-12-27 深夜（用户新图「背巨石的壮汉」跑出来比例/位置全乱）：根因是**逐层提示词 `LAYER_NOTES` 写死了第一张幽灵船夫的具体长相**（白骨面具+斗笠、蓝灰细前臂+护腕+飘带、紫色斗篷+鸟头扣…）。视觉模型只给层名（头部/左臂…），这些旧描述就套到新角色上 → 模型按错误描述抠/画。回图 992×1023 与源图 685×707 同比例（0.969），缩放没变形。修：
+  - `idle_kit` 的 `_LAYER_DESC` 改成**通用部位说法**（不含颜色/造型），`build_layer_prompt(canon,label,style,note)` 新增 `note`；
+  - 识图规划的 `notes`（每层针对这张图的描述）在前端点规划时存进卡片 `params.planNotes`（+ `planOrderNote`）→ `idlePrep` 解析成 `plan_notes` → `idle_once` 逐层 `build_layer_prompt(..., note=该层描述)`；没有 note 时才只用通用说法。
+  - 测试更新：断言提示词不含旧角色的 skull mask/straw hat/bracer；note 会进提示词；planNotes 随 idlePrep 带出。
+- 实测（用户填了 key 后）：`deepseek-flash` 回复带 `reasoning_content`（思考），`max_tokens: 2200` 时思考占约 1800 → `finish_reason=length`、content JSON 被截断 → 报「不是 JSON」。**改成 `max_tokens: 8000`**（timeout 240s）；再测成功（11.3s）：layers = [后披风, 双腿与脚, 前裳垂布, 前斗篷躯干, 左臂, 符杖与纸符, 右臂, 头部] + order_note。失败时若 finish_reason=length 会在报错里明说被截断。
+- 2026-12-27 晚（用户反馈）：按用户要求 **把「画风补充」从角色待机卡片去掉**（后端 `style` 参数仍可选，只是不再显示在卡片上）。
+- 2026-12-27 深夜（用户反馈）：点「开始制作」报 `GenError: 连不上接口 · [SSL: UNEXPECTED_EOF_WHILE_READING] …（握手阶段，未提交）` —— 查 job state：失败在**提交第一层前**，未提交、没扣费；随后实测 `api.apib.ai` 直连/代理都能通（401 探活）→ 一次网络抖动。之前 `submit_edit` / `submit_decompose` 把 `retry_handshake=1`（不重试）；现改成 **4**（只在 TLS 握手阶段重试，请求没发出去，不会重复下单），并在报错里提示“网络抖动、没扣费、再点一次即可”。
+- 2026-12-27 晚（用户反馈）：角色待机的运行按钮改名 **「开始制作」**；卡片默认尺寸放大（先 360×430；后因去掉画风补充、空了太多 → 改成贴合内容的 360×300，正文超出才滚动），正文可滚动（之前 300×240 把「质量」「画风补充」裁到看不见）；已存在的角色待机卡片也一并放大。
+  ⚠ 宿主端 `index.js` 的新路由要**重启 DSH**（或重载插件）才生效：之前只重启了 Python worker，界面显示的是旧宿主 → 点「开始拆层」会报「还没有执行器」。
+- 2026-12-27 晚（用户反馈）：插件面板不再把三个插件和识图配置混在一页 —— 改成「插件列表」+ 每个插件自己的「设置 ›」子页：
+  「角色待机 › 设置 ›」里是识图模型配置；「PSD 编辑 › 设置 ›」是说明（不需要 Key）；「拆图 › 设置 ›」无设置。
+  插件列表上只留名字/说明/设置/开关。角色待机插件的描述也不再写死 nano-banana-3-ext。
+
+### 修复（2026-12-27 深夜，第二轮）：逐层回图被模型自己放大/挪位 → 自动对齐回原画布 + 层名去重
+
+- 用户新图（背巨石壮汉）做完一版仍「比例对不上」：图3（PSD 缩略图）里兜帽+长垂布盖住整个躯干。
+- 取证（offline，对 job `20261227-234210-n1798382983737` 的 raw 回图）：
+  - 8 层里 7 层位置/大小正确（SIFT 内点多、scale≈1.000、位移≈0）；**只有「头部」层被模型放大 2.1 倍**（raw→原画布 scale=0.476）并偏移 (260,192)，bbox 变成 [228,98,501,688]（原画布上兜帽只占 [369,239,499,519]）。
+  - 回图 992×1023 与源图 685×707 同比例（0.969）→ 我们只是等比 resize 回原画布，**不是缩放变形，也不是画幅比例问题**；识图规划这次给的层名+每层描述也正确（每层提示词带 `FOR THIS CHARACTER…`，无幽灵船夫字眼，本轮没多花识图的冤枉钱）。
+- 修复：
+  1. `idle_kit.align_layer_to_source()`：每层归一化后用 **SIFT + RANSAC** 估计相似变换（缩放/旋转/平移）把层反变换回原画布；内点≥12、scale 0.35–2.5、|rot|≤15°、有显著偏差才动，否则原样；预乘 alpha 避免透明边缘发黑。`idle_once` extract 每层改走 `normalize_layer_for_source()`，manifest 每层记 `align`（inliers/scale/rot/dx/dy/applied）。提示词追加 `- CANVAS: keep the FULL original canvas framing — do NOT crop / zoom / re-center…`。
+  2. 层名去重：两个层名都套到同一关键字（「前裳垂布」「前垂布」→ 都是 `tabard`）会互相覆盖 prompts.json / task_ids / Godot 骨骼（两根 `b_tabard`）→ 新增 `idle_kit.layer_canons()`，后者 `tabard_2`；`godot_idle.build_rig` 用去掉 `_N` 后缀的基名套支点/动作，重名骨改名 `b_tabard_2`。
+  3. 续跑/修复开关 `realign: true`：用 job 里已存的 raw 回图在本地重算（**不调 API、不花钱**）。
+- 已把用户这轮 job **离线修复**并覆盖画布资产：8 层全部对齐（头部 bbox [369,239,499,519]，`align.applied=true, inliers=45, scale=0.4758, dx=260.22, dy=192.16`），重建 PSD / Godot / 预览 MP4 与缩略图；Godot 验证 `bones=8 moved=7 returned=8`。这轮已花 $0.096（8×$0.012）不能退，但**不用重跑**。
+- 新测试 `plugin/youhui/lib/test_idle_align.py`（合成特征图 1.6×+平移能找回；原位层不动；重名层 tabard/tabard_2；Godot 骨骼不重名；提示词约束）；旧测试全部通过。
+
+### 新增（2026-12-28 凌晨）：拆层 Skill 化 —— PSD 前期可换 Skill，动画后期保持内置
+
+背景：用户反馈自动拆层会多画出原图没有的衣物，难以修改；希望把「怎么分层 / 怎么辨别遮挡 / 每层怎么抠」
+做成可选择的 Skill 试试别的方案，而「做动画」（PSD 打包 / Godot 骨骼 / 预览 MP4）保持内置。
+
+- 新增 `plugin/youhui/lib/skilllib.py`：发现并读取拆层 Skill（内置 `<插件>/skills/psd/` + 自定义
+  `<数据根>/skills/psd/`，同 id 自定义覆盖内置）。一个 Skill = `skill.json` + 可选 `plan.md`（识图规划提示词）
+  / `layer.md`（逐层抠图模板）/ `decompose.md`（整图拆层模板）；模板支持 `{desc} {label} {canon} {note} {style}
+  {index} {total}` 与 `{{#if note}}…{{/if}}`。校验 id 字符 / 提示词文件名防路径穿越 / 至少一个提示词文件。
+- 内置两道 Skill：
+  - **内置 · 逐层抠补（含遮挡补全）**（`builtin-per-layer`，默认）：把原来的内置规划/逐层提示词原样搬进
+    `plan.md` / `layer.md`（测试断言渲染结果与旧内置逐字一致，默认行为不变）。
+  - **内置 · 保守拆层（只抠可见，不补画）**（`builtin-conservative`）：plan 只让识图写「原图里看得见的东西」、
+    同一块连续布料不拆碎；layer 模板要求只抠可见像素、被挡处留透明、不补全不新增衣物。方便对比是不是
+    「补全隐藏部分」的提示词导致多画。
+- 卡片新增 **「拆层方案」** 下拉（`nodetypes` idle 参数 `skill`，`nodeTypes` 动态填内置 + 自定义选项；
+  默认 `builtin-per-layer`）。`idlePrep` 返回 `skill_id` / `skill` / `mode`（Skill 的 method=decompose 时走整图拆层），
+  未知 Skill 回退内置并带 `skill_warning`。
+- 识图规划（`idlePlan`）改按所选 Skill 的 `plan.md` 出题（`idle_vision.plan_text()`）；结果带 `skill` 信息，
+  卡片记录 `planSkill`。逐层制作（`idle_once`）按所选 Skill 的 `layer.md` 生成每层提示词（`build_layer_prompt_with_skill`），
+  decompose 按 `decompose.md`；manifest 记 `skill`。**自动对齐 / PSD / Godot / 预览 MP4 逻辑不变**。
+- 🧩 插件 › 角色待机 › 设置页新增「拆层方案（Skill）· PSD 前期」列表（内置/自定义、逐层/整图、说明）+
+  「打开 Skill 文件夹」「刷新列表」。新 ops：`skillList` / `skillOpenDir`。
+- 文档：`plugin/youhui/skills/psd/README.md`（技能包格式与放法）+ `skills/examples/my-skill-example/` 最小模板；
+  发布白名单/NPM 打包加入 `skilllib.py`、`test_skills.py`、`skills/` 目录。
+- 新测试 `plugin/youhui/lib/test_skills.py`（发现/读取/覆盖/拒绝穿越、模板渲染、内置模板逐字等价旧提示词、
+  规划提示词随 Skill 切换、nodeTypes 下拉、idlePrep skill_id/mode/未知回退、idle_once mock 用所选模板且层名去重）；
+  `test_capplugins` / `test-render` 加拆层方案断言；其余测试通过。
+- 卡片默认高度 300→330（多一行「拆层方案」），已有两张角色待机卡片同步 330。
+- 「开始制作」自动识图闸门（2026-12-28）：卡片记 `planSkill` / `planInput`（原画 assetId）。若当前原画 / 当前拆层 Skill 还没有对应规划（`planNotes` 为空、换过 Skill、换过图），直接点「开始制作」会**先自动调一次识图规划**（只调视觉模型）→ 填好「分层」与每层描述 → 停下让用户核对/修改 → 再点一次才真正逐层抠图；「✨ AI 识图规划」按钮仍保留供只重规划用。纯前端改动（刷新页面即可，不必重启 DSH）。
+
+> 边界：**不直接解析**外部 DSH Agent/Claude 的 `SKILL.md`（是给有工具的 agent 的长说明）——需要把它的规则改写成
+> 上述 `skill.json` + `plan.md` / `layer.md`；或者由外部 agent 先按那个 Skill 产出 PSD，再对 PSD 卡片点
+> 「↻ 重做待机」走内置动画后期。
+
+- 整图拆层（decompose 模式，一次性返回多层的外部分段 Skill，如 `nb3-live2d-split-p1`）：`idle_once` 现在也把返回的各层统一到原图尺寸，并对前景层做 SIFT 自动对齐回原画布（并记 `align`）；层序仍按返回顺序命名，PSD 层序 = 返回顺序（用它遵守遮挡关系）。新测试覆盖 decompose mock 的层名/顺序/画布/PSD 层序。
+### 重构（2026-12-28 凌晨，用户要求）：角色待机不再走「AI 识图 / API 识图」→ 直接交给当前对话的 DSH Agent 按 GameArt 原版 Skill 制作
+
+- 用户看清了：GameArt 的 `gameart-spine-split` 是 DSH Agent Skill（SKILL.md + references 分层规划规则 / NB3 提示词协议 / 通道接入 + scripts）；DSH Agent 自己看图规划、写每层专属五段式提示词、逐层调 Banana 3、回图后验收修图、缺结构再问用户重抠。我们之前用「一次 DeepSeek 识图 JSON + 通用模板批处理」冒充它，是降级版，导致换图后多画衣服/层序错。现在按用户要求：**去掉这条识图 API 路线，卡片只是把 GameArt 制作提示词发回当前对话的 DSH Agent**。
+- 插件宿主端（`index.js`，改后需**完全重启 DSH** 生效）：
+  - `apply()` 里把 `<数据根>/skills/agent/gameart-spine-split` 与 `gameart-godot-idle`（GameArt 技能文件，含 references/scripts）用 `ctx.skills.register(...)` 注册给 DSH Agent（resourceBase 指向技能目录，Agent 用 `skill` 工具加载规则、用 read 读 references）。
+  - 新 RPC `idleAgentRun`：用 `agentCardPrep` 解析卡片连入的原画 → 拼出要发给 Agent 的提示词（含「用 gameart-spine-split 把这张角色原画拆成分层 PSD，再用 gameart-godot-idle 做成可编辑的 Godot 骨骼待机动画。交付 PSD、透明 PNG、Godot 工程和实机预览 MP4」+ 原画绝对路径 + 项目/卡片 id + 所选 Banana 3 模型 + 「先给拆层计划与预计调用数，用户回复按推荐后才调付费模型」）→ 通过 `ctx.sessionController.prompt({sessionId, mode:'queue', content:[{type:'text',text}]})` 发到**当前会话**。UI 带不了 sessionId 时明确报错。
+  - 新 Agent 工具：`youhui_nb3_edit`（`nb3_once.py`：用游绘设置里的 APIMart Banana 3 兼容图像模型做**一次**参考图编辑（可带 1~2 张参考图），绝不自动重试/换模型，原样保存回图 PNG；按张计费；`idle_kit.submit_edit_refs` 新增多参考图）、`youhui_godot_movie`（`godot_movie_once.py` + `idle_video.render_project`：给任意 Godot 工程录一个呼吸周期 → 实机预览 MP4）、`youhui_attach_results`（`studio.agentAttach`：复制成果文件进 assets/generated，建成节点挂到卡片右边并连回卡片）。`studio.agentCardPrep` 新 op。
+- 卡片（`nodetypes.idle` 重写，默认 360×280）：参数只剩 **Banana 3 模型** 与 **制作流程**（`gameart-full` = gameart-spine-split → gameart-godot-idle；`gameart-split` = 只拆层 PSD）。说明改成 Agent 按 GameArt 规则制作、先给计划确认后花费。点「开始制作」→ `idleAgentRun` → 状态「已交给 Agent · 请到对话看拆层计划」；**删掉「✨ AI 识图规划」按钮**、旧自动识图闸门、旧「分层/质量/拆层方案」参数显示；🧩 插件 › 角色待机设置页改成说明（不再显示 DeepSeek Key 配置/旧 Skill 列表；后端旧 ops 保留但不再从 UI 调用）。已有两张 idle 卡片缩到 280。
+- 发布白名单补充 `nb3_once.py`、`godot_movie_once.py`、`test_agent_tools.py`。新测试 `test_agent_tools.py`（agentCardPrep / agentAttach / nb3_once mock / render_project 非工程失败）；`test_capplugins` 与 `test-render` 更新为 Agent 流程断言。
+- ye 原版技能放在 `D:\GameArt\skills\agent\`（私有仓库文件，不进插件发布包）；本地 `README.md` 说明 DSH 里用 `youhui_nb3_edit` 替代 `banana3-ag.ps1`（本机反重力）。
+
+- 2026-12-28 修复（用户重启后界面报 `transport failure for /youhui/projects: HTTP 405`、项目列表空）：新增的 `youhui_attach_results` 工具 schema 里 `files.items` 写了 `required: ['path']` —— DSH `defineTool` 的 value schema DSL 不支持在嵌套对象里写 `required`，注册工具时抛错 → `bindMount` 中断 → 整条 `/youhui` RPC 路由没注册（项目数据没丢，仍在 `<数据根>/data/projects`）。修：去掉该 `required`；`bindMount` 改为每个工具单独 try/catch，一个工具定义失败不再连累 RPC 路由和其它工具。已用真实 DSH `defineTool` 校验新 schema，并用 mock Cordis 跑 apply()：6 个工具 + `prefix:/youhui` 路由 + 2 个 ye 技能均注册成功。
+### 新增（2026-12-28 凌晨）：每次生成的结果自动打成一组，下次再生成另起一组（排在下面，不重叠）
+
+- 用户：「每次生成的内容自动分成一组，下次再点击生成，排版好同样分成另一组」。
+- `generate_once._add_to_canvas()` 现在把**这一次调用的全部结果节点**自动包进一个分组节点（`type=group`，几何容器：节点中心在框内即属于该组，沿用画布现有分组模型）：
+  - 组名 = `group_name` 或 `生成结果 · MM-DD HH:MM`（重名自动加 `#2`）；组节点 `params={"auto":True,"role":"results"}`。
+  - 整组框（节点四周留白：左右/下 28px、上 44px 给分组标题）作为一个整体找位置：`projects.place_group_beside()` —— 锚点卡片右边一列向下扫，**已有节点和已有分组框都算障碍**（`projects.overlaps(..., include_groups=True)`）；同一张卡片再生成一次，新组落在上一组下面；一列太深换右边一列；没有卡片就 `free_spot`。
+  - 多图结果仍叠成一个「结果叠」节点，外面再套这一组的分组框。
+- 角色待机：`idle_once.py` 把 PSD + 预览 MP4 改成**一次** `_add_to_canvas`（组名「角色待机结果 · MM-DD HH:MM」）；Agent 的 `youhui_attach_results`（`studio.op_agentAttach`）也改成一次传全部文件 → 自动成组，并给 PSD 读文件头宽高 / 视频读容器尺寸来定卡片比例；`added` 里带 `group` 信息。发给 Agent 的提示词也改为「一次性调用 youhui_attach_results，files 里放这次全部成果」。
+- 已有数据：把当前项目里两张「角色待机」卡片已挂出的旧成果（幽灵 00:29 那对 PSD+MP4、新角色 00:28 那对）各自补上了一个「角色待机结果 · …」分组框（只加框、没移动任何节点）。
+- 测试：`test_stack.py`（每次生成多一个分组、组名唯一、新组在旧组下不重叠、组包住结果节点、单张也成组）与 `test_agent_tools.py`（一次挂回 3 个文件成 1 组；再挂一次另起一组在下面；PSD+MP4 一次挂回同一组内竖直排列）补断言；`test-render.mjs` 的静态工具检查适配新的 `toolMakers` 注册表并覆盖 6 个工具；全部测试通过。
+- 说明：分组逻辑在 Python 后端（`generate_once.py` / `studio.py` / `idle_once.py`），已重启 worker 生效；刷新画布即可看到已有两组的框。宿主端提示词那句「一次性调用」要下次重启 DSH 才加载，但不影响分组本身。
+
+### 调整（2026-12-28 凌晨）：两个 Skill 改用 GameArt 命名；生成结果横向排版；画布上实时显示制作进度
+
+- **Skill 改用 GameArt 命名（规则内容不变）**：两个 Skill 统一为 **`gameart-spine-split`**（拆层）与 **`gameart-godot-idle`**（骨骼待机）。
+  技能目录为 `<数据根>/skills/agent/gameart-spine-split`、`gameart-godot-idle`；SKILL.md / references / scripts 内的名称同步改；
+  插件注册名、卡片「制作流程」下拉（值改为 `gameart-full` / `gameart-split`，旧卡片参数已迁移）、点「开始制作」发给 Agent 的提示词、
+  设置页说明、开发日志 / 规格 / 交付记录全部统一为 GameArt 命名。规则、流程、脚本逻辑不变。
+- **横向排版**：一次生成的全部结果节点在分组内**横向并排**（每条一列，不再竖着堆）；新分组**优先横向**放在已有分组右边（同一行、紧挨着），
+  这一行放不下才换下一行。已有的三组自动分组已按新规则重排（改动前项目 JSON 备份在任务输出目录）。
+- **画布显示「生成中」进度**：点「开始制作」后卡片状态条显示「生成中 · …」并每 1.2s 轮询新 RPC `agentActivity`
+  （文件 `<数据根>/data/agent_activity.json`）：已交给 Agent → 第 N 次 Banana 3 调用 → 第 N 次回图完成 → 正在录制实机预览 →
+  完成·已挂回画布（自动刷新画布）/ 失败显示原因。`youhui_nb3_edit`、`youhui_godot_movie`、`youhui_attach_results` 都会更新进度。
+- 测试：`test_stack` / `test_agent_tools` 改为横向排版断言并加进度状态断言；`test_capplugins` / `test_skills` / `test-render`
+  更新为新 Skill 名 / 新 preset 值；全部通过。
+
+### 已知边界
+
+- 刚性骨骼（整层跟骨），不是顶点蒙皮；软片细摆有限。层名→支点靠关键字，可在 rig.json 改。
+- 预览渲染要短暂开一个 Godot 窗口（headless 是 dummy 渲染器录不出画面）。
+- 运行需要本机 Godot 4.5（数据根 `tools/godot/` 或环境变量 `YOUHUI_GODOT`）与 ffmpeg
+  （有 imageio-ffmpeg 也行）；没有就保留 PSD/工程并给出警告，不硬造预览。
+
 ## 0.8.1 — 2026-12-27
 
 ### 发布卫生：公开物里不带个人内容

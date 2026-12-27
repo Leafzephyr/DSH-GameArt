@@ -122,6 +122,31 @@ WORKBENCH_OPS: dict[str, dict] = {
              "hint": "按顺序给拆出来的图起名，英文逗号分隔；不填就自动编号"},
         ],
     },
+    # 能力插件「角色待机」（2026-12-27）：原画 → 拆层 → 分层 PSD / Godot 骨骼呼吸待机。
+    # 拆层方式：逐层抠补 —— 每层一次参考图编辑调用（一层一张透明 PNG）。
+    # 这个 op 的跑法走独立的 idle_once.py（长任务），不走 workbenchRun 短操作。
+    "idle": {
+        "title": "角色待机",
+        "hint": "连入一张角色立绘后点「开始制作」：把这张原画交给当前对话的 DSH Agent，由它按 gameart-spine-split "
+                "规则拆成分层 PSD，再按 gameart-godot-idle 规则做成可编辑的 Godot 骨骼待机工程与实机预览 MP4。"
+                "Agent 会先看图给出拆层计划（组数、遮挡补全、预计 Banana 3 调用次数），你确认后才调用、按张计费。",
+        "needs": 1,
+        "run": "开始制作",
+        "default_size": [360.0, 280.0],
+        "run_hint": "开始制作：把原画和所选流程发到当前对话（等于替你输入一遍 GameArt 制作提示词）；"
+                    "Agent 会先给拆层计划等你确认，再调用 Banana 3 出图、验收、打包",
+        "params": [
+            {"key": "model", "label": "Banana 3 模型", "type": "select", "default": "",
+             "options": [{"value": "", "label": "默认（nano-banana-3-ext）"}],
+             "hint": "Agent 调 Banana 3 抠补时用哪个已配置的图像模型（设置里勾选的图像模型；"
+                     "选项来自设置，需要支持「参考图编辑 + 透明 PNG」输出）"},
+            {"key": "preset", "label": "制作流程", "type": "select", "default": "gameart-full",
+             "options": [{"value": "gameart-full", "label": "GameArt 拆层 → 骨骼待机（PSD + Godot 待机）"},
+                          {"value": "gameart-split", "label": "只拆层：GameArt 拆层（分层 PSD）"}],
+             "hint": "Agent 按哪个 ye Skill 流程做。两个 Skill 分开保留（不内置重写）："
+                     "gameart-spine-split 负责看原画规划、Banana 3 抠补与验收打 PSD；gameart-godot-idle 负责骨骼、呼吸待机与 Godot 验证。"},
+        ],
+    }
 }
 
 

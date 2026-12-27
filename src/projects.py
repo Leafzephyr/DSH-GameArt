@@ -281,10 +281,11 @@ def free_spot(proj: dict, w: float = 220, h: float = 220,
     return x0, y
 
 
-def overlaps(nodes, x, y, w, h, margin: float = 12.0) -> bool:
-    """新节点 (x, y, w, h) 会不会压到已有节点（分组是框，不算障碍）。"""
+def overlaps(nodes, x, y, w, h, margin: float = 12.0, include_groups: bool = False) -> bool:
+    """新节点 (x, y, w, h) 会不会压到已有节点（分组是框，默认不算障碍；
+    include_groups=True 时连分组框也算障碍 —— 给「自动分组」摆整个组框用）。"""
     for n in nodes or []:
-        if (n.get("type") or "") == "group":
+        if (n.get("type") or "") == "group" and not include_groups:
             continue
         nx, ny = float(n.get("x") or 0), float(n.get("y") or 0)
         nw, nh = float(n.get("w") or 220), float(n.get("h") or 220)
@@ -335,6 +336,45 @@ def place_beside(nodes, anchor, w, h, gap: float = 40.0, row_gap: float = 24.0):
                 break                      # 这一列太深了，换右边一列
     return None, None
 
+
+def place_group_beside(nodes, anchor, w, h, left_pad: float = 28.0,
+                       top_pad: float = 44.0, gap: float = 40.0,
+                       row_gap: float = 24.0):
+    """给「一次生成的结果组」找位置：组框 (w,h) 放在锚点卡片右边。
+
+    2026-12-28 用户：新生成的内容横向排版，每一列展示 —— **先横向**：从卡片右边开始，
+    依次试「紧贴本行已有节点/分组右边 + gap」的候选 x，找第一个不重叠的位置（上一组占着第 1 列，
+    新组就紧挨在它右边）。这一行都放不下才换下一行（落到本行挡路物最低点 + row_gap）。
+    已有节点和已有分组框都算障碍。找不到返回 (None, None)。"""
+    if not anchor:
+        return None, None
+    cx = float(anchor.get("x") or 0)
+    cy = float(anchor.get("y") or 0)
+    cw = float(anchor.get("w") or 360)
+    x0 = cx + cw + gap - float(left_pad)
+    y = cy - float(top_pad)
+    for _row in range(0, 40):
+        cands = [x0]
+        for n in nodes or []:
+            ny = float(n.get("y") or 0)
+            nh = float(n.get("h") or 220)
+            if y < ny + nh + 12 and y + h + 12 > ny:
+                cands.append(float(n.get("x") or 0) + float(n.get("w") or 220) + gap)
+        for x in sorted(set(round(c, 1) for c in cands)):
+            if x < x0:
+                continue
+            if not overlaps(nodes, x, y, w, h, margin=12.0, include_groups=True):
+                return round(x, 1), round(y, 1)
+        bottoms = []
+        for n in nodes or []:
+            ny = float(n.get("y") or 0)
+            nh = float(n.get("h") or 220)
+            if y < ny + nh + 12 and y + h + 12 > ny:
+                bottoms.append(ny + nh)
+        if not bottoms:
+            break
+        y = max(bottoms) + row_gap
+    return None, None
 
 def add_node(pid: str, asset_id: str, x: float | None = None, y: float | None = None,
              w: float = 220, h: float = 220, kind: str = "image",

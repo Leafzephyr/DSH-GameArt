@@ -37,7 +37,9 @@ window.__ModuleLoader__.load({
        右键菜单在 apply 层注册，拿不到 Studio 内部 state，用这个做桥。
        Studio 每次切项目时同步一次。 */
     let CURRENT_PID = ''
-
+    /* 当前右侧栏「游绘」所在的对话会话 id（Studio 从 slot props.sessionId 同步）。
+       「角色待机」卡片点开始制作时用它，把任务发回当前会话的 DSH Agent。 */
+    let CURRENT_SESSION_ID = ''
 /* 10 · 面板样式表（yh-style）+ ensureCss + esc。
       「能不能用」的布局一律内联在组件里，这张表只管 hover / 焦点这类装饰。 */
     const CSS = `
@@ -621,6 +623,14 @@ window.__ModuleLoader__.load({
 .yc-node .yc-media .playbtn:hover{background:rgba(77,159,255,.3)}
 .yc-node .yc-media .playbtn:disabled{opacity:.5;cursor:default}
 .yc-node .yc-media .tip2.err{color:#ff9ca1}
+/* PSD 文件卡片上的小按钮：PhotoCraft 编辑 / 用这张 PSD 重做待机（不花 API 钱） */
+.yc-psd-actions{position:absolute;left:4px;right:4px;bottom:4px;display:flex;gap:4px;flex-wrap:wrap;z-index:6;justify-content:flex-end}
+.yc-psd-actions button{font:inherit;font-size:9.5px;line-height:1.5;padding:1px 7px;border-radius:6px;cursor:pointer;
+  color:#dfe3e8;background:rgba(18,20,24,.82);border:1px solid rgba(255,255,255,.25)}
+.yc-psd-actions button:hover{background:rgba(50,56,68,.95);border-color:rgba(255,255,255,.5)}
+.yc-psd-actions button:disabled{opacity:.55;cursor:default}
+.yc-psd-actions .tip{position:absolute;left:0;right:0;bottom:100%;font-size:9px;color:#cfd4da;background:rgba(14,16,20,.9);
+  padding:2px 5px;border-radius:4px;line-height:1.5;overflow-wrap:anywhere}
 /* 播放中：视频铺满整张卡，**四边不留黑**。
    以前是"顶部一条拖动条 + 下面 contain 视频"，结果是：
      · 拖动条占掉一条高度，视频被压小；
@@ -808,7 +818,7 @@ window.__ModuleLoader__.load({
 .yc-wb .hd b{color:#e8e9ec;font-size:11.5px;font-weight:600}
 .yc-wb .hd .sp{flex:1}
 .yc-wb .bd{flex:1;min-height:0;padding:8px 9px;font:11.5px/1.55 inherit;
-  color:#9aa1a9;overflow:hidden;display:flex;flex-direction:column;gap:6px}
+  color:#9aa1a9;overflow:auto;display:flex;flex-direction:column;gap:6px}
 .yc-wb .bd .row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;
   font-size:10.5px;color:#7b828b}
 .yc-wb .bd input{font:inherit;font-size:10.5px;padding:2px 5px;border-radius:5px;
@@ -833,6 +843,8 @@ window.__ModuleLoader__.load({
   border-top:1px solid rgba(255,255,255,.06);white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis}
 .yc-wb .st.err{color:#ff9ca1}
+.yc-wb .st.run{color:#8fc1ff;animation:ycPulse 1.4s ease-in-out infinite}
+@keyframes ycPulse{0%,100%{opacity:1}50%{opacity:.5}}
 
 .yc-add{position:absolute;z-index:20;background:#1a1d22;border:1px solid rgba(255,255,255,.1);
   border-radius:9px;padding:5px;min-width:132px;box-shadow:0 10px 26px rgba(0,0,0,.5)}
@@ -1076,6 +1088,47 @@ window.__ModuleLoader__.load({
       useEffect(() => { linksRef.current = edges || [] }, [edges])
       const [linkTo, setLinkTo] = useState(null)   // 拉线时的线尾（世界坐标）
       const [genBusy, setGenBusy] = useState({})   // nodeId -> 状态文字
+      /* Agent 制作进度轮询：有卡片处于「生成中」时每 1.2s 问一次 agentActivity，
+         把阶段文字写到卡片底部状态条；done → 刷新项目（新结果/分组出现）；error → 显示失败。 */
+      const agentBusyKey = Object.keys(genBusy || {})
+        .filter((k) => String(genBusy[k] || '').indexOf('生成中') === 0)
+        .sort().join(',')
+      useEffect(() => {
+        if (!rpc || !agentBusyKey) return
+        let alive = true
+        const ids = agentBusyKey.split(',')
+        const timer = setInterval(async () => {
+          try {
+            const r = await call(rpc, 'agentActivity', {})
+            if (!alive || !r?.ok) return
+            const a = r.activity || {}
+            const stage = String(a.stage || '')
+            if (a.state === 'done') {
+              setGenBusy((b) => {
+                const nb = { ...b }
+                for (const id of ids) if (String(nb[id] || '').indexOf('生成中') === 0) nb[id] = '完成 · ' + (stage || '已挂回画布')
+                return nb
+              })
+              setReloadKeyLocal((k) => k + 1)
+              clearInterval(timer)
+            } else if (a.state === 'error') {
+              setGenBusy((b) => {
+                const nb = { ...b }
+                for (const id of ids) if (String(nb[id] || '').indexOf('生成中') === 0) nb[id] = '失败：' + (stage || '制作出错')
+                return nb
+              })
+              clearInterval(timer)
+            } else if (stage) {
+              setGenBusy((b) => {
+                const nb = { ...b }
+                for (const id of ids) if (String(nb[id] || '').indexOf('生成中') === 0) nb[id] = '生成中 · ' + stage
+                return nb
+              })
+            }
+          } catch { /* 轮询失败下次再试 */ }
+        }, 1200)
+        return () => { alive = false; clearInterval(timer) }
+      }, [rpc, agentBusyKey])
       /* 发请求前的预览：{ nodeId, loading, data, error }。
          内容全由后端算（genPrep → preview），因为参考图位次和价格都在后端。 */
       const [prev, setPrev] = useState(null)
@@ -1115,6 +1168,151 @@ window.__ModuleLoader__.load({
         })()
         return () => { alive = false }
       }, [rpc])
+
+      /* ══ 能力插件（画布上的功能插件卡片，可开可关）══
+         capList 返回 [{id, op, title, hint, icon, enabled}]；null = 还没读到。
+         关掉的插件：加节点菜单里不列；画布上已有的卡片显示「已关闭」不能运行；
+         后端也会拒绝（不只靠界面）。 */
+      const [caps, setCaps] = useState(props.caps || null)
+      const [capOpen, setCapOpen] = useState(false)
+      /* 插件面板的子页：'' = 插件列表；插件 id = 这个插件自己的设置页（2026-12-27 用户：各插件要分开） */
+      const [capPane, setCapPane] = useState('')
+      /* PSD 编辑插件：每张 PSD 卡片的操作反馈（空 = 空闲） */
+      const [psdBusy, setPsdBusy] = useState({})
+      useEffect(() => {
+        if (!rpc) return
+        let alive = true
+        ;(async () => {
+          try {
+            const r = await call(rpc, 'capList', {})
+            if (alive && r?.ok) setCaps(r.caps || [])
+          } catch { /* 读不到就当作没有插件概念，菜单照旧 */ }
+        })()
+        return () => { alive = false }
+      }, [rpc])
+      /* ══ 识图模型（视觉模型，角色待机「AI 识图规划」用）══
+         visionInfo = {providers:[{id,label,base,models}], config:{provider,base,model,hasKey,configured}}；
+         不回显 key。visionForm 是面板里正在编辑的表单（api_key 只在本地 state，提交后清空）。 */
+      const [visionInfo, setVisionInfo] = useState(props.visionInfo || null)
+      const [visionForm, setVisionForm] = useState(props.visionInfo ? { base: props.visionInfo.config?.base || '', model: props.visionInfo.config?.model || '', api_key: '' } : null)
+      const [visionMsg, setVisionMsg] = useState('')
+      /* 拆层 Skill（PSD 前期可替换；动画后期内置）。只读列表 + 打开用户 Skill 目录 */
+      const [skills, setSkills] = useState(props.skills || null)
+      const [skillDirUser, setSkillDirUser] = useState('')
+      const [skillMsg, setSkillMsg] = useState('')
+      const loadSkills = async () => {
+        try {
+          const r = await call(rpc, 'skillList', {})
+          if (r?.ok) { setSkills(r.skills || []); setSkillDirUser(r.dir_user || '') }
+        } catch { /* 读不到就当作没有 */ }
+      }
+      useEffect(() => {
+        if (!rpc) return
+        if (capOpen && capPane === 'idle') loadSkills()
+      }, [rpc, capOpen, capPane])
+      const openSkillDir = async () => {
+        try {
+          const r = await call(rpc, 'skillOpenDir', {})
+          if (r?.ok) setSkillMsg('已打开：' + String(r.dir || ''))
+          else setSkillMsg('打不开：' + String(r?.error || '未知') + (r?.dir ? '（路径：' + r.dir + '）' : ''))
+        } catch (e) { setSkillMsg('打不开：' + String(e?.message || e)) }
+      }
+      useEffect(() => {
+        if (!rpc) return
+        let alive = true
+        ;(async () => {
+          try {
+            const r = await call(rpc, 'visionConfigGet', {})
+            if (alive && r?.ok) {
+              setVisionInfo(r)
+              setVisionForm({ base: r.config?.base || '', model: r.config?.model || '', api_key: '' })
+            }
+          } catch { /* 读不到就当作没配置 */ }
+        })()
+        return () => { alive = false }
+      }, [rpc])
+      const saveVision = async () => {
+        const f = visionForm || { base: '', model: '', api_key: '' }
+        setVisionMsg('保存中…')
+        try {
+          const r = await call(rpc, 'visionConfigSave', {
+            provider: 'deepseek', base: f.base || '', model: f.model || '',
+            api_key: f.api_key || '',
+          })
+          if (!r?.ok) { setVisionMsg('失败：' + String(r?.error || '未知')); return }
+          setVisionInfo(r)
+          setVisionForm({ base: r.config?.base || '', model: r.config?.model || '', api_key: '' })
+          setVisionMsg(r.config?.hasKey ? '已保存（Key 只存在本机）' : '还没填 Key')
+        } catch (e) { setVisionMsg('失败：' + String(e?.message || e)) }
+      }
+      const clearVisionKey = async () => {
+        setVisionMsg('正在清除…')
+        try {
+          const r = await call(rpc, 'visionConfigSave', { clear_key: true })
+          if (!r?.ok) { setVisionMsg('失败：' + String(r?.error || '未知')); return }
+          setVisionInfo(r)
+          setVisionForm({ base: r.config?.base || '', model: r.config?.model || '', api_key: '' })
+          setVisionMsg('Key 已清除')
+        } catch (e) { setVisionMsg('失败：' + String(e?.message || e)) }
+      }
+      /* 让识图模型看原画 → 给分层方案 → 填进卡片的「分层」（不调图像模型、不花钱） */
+      /* 这张卡片连入的原画 assetId（第一条连入边）—— 用来判断「当前分层/描述是不是针对这张图规划的」 */
+      const sourceAssetIdOf = (nodeId) => {
+        const e = (edges || []).find((x) => x.to === nodeId)
+        if (!e) return ''
+        const s = (nodes || []).find((x) => x.id === e.from)
+        return (s && s.assetId) || ''
+      }
+      const planLayersByVision = async (n) => {
+        const cur = String(genBusy[n.id] || '')
+        if (cur.indexOf('运行中') === 0 || cur.indexOf('识图规划中') === 0) return
+        setGenBusy((b) => ({ ...b, [n.id]: '识图规划中…' }))
+        try {
+          const r = await call(rpc, 'idlePlan', { pid, nodeId: n.id })
+          if (!r?.ok) { setGenBusy((b) => ({ ...b, [n.id]: '失败：识图规划 · ' + String(r?.error || '未知') })); return }
+          const names = r.layers || []
+          /* layers 给抠补/规划用；planNotes（每层的描述，来自视觉模型、针对这张图）随卡片保存，
+             开始制作时传给逐层抠补提示词 —— 之前没传 → 用的是写死的旧角色描述 → 换图抠错。 */
+          updateWb(n.id, { layers: names.join(','), planNotes: JSON.stringify(r.notes || {}), planOrderNote: r.order_note || '',
+            planSkill: (r.skill && r.skill.id) || ((n.params && n.params.skill) || 'builtin-per-layer'),
+            planInput: sourceAssetIdOf(n.id) })
+          setGenBusy((b) => ({ ...b, [n.id]: `识图规划好了 · ${names.length} 层，已填进「分层」· 确认后点「开始制作」` }))
+        } catch (e) { setGenBusy((b) => ({ ...b, [n.id]: '失败：识图规划 · ' + String(e?.message || e) })) }
+      }
+      const capOfOp = (opId) => (caps || []).find((c) => c.op === opId) || null
+      const capEnabled = (opId) => { const c = capOfOp(opId); return !c || c.enabled !== false }
+      const toggleCap = async (id, enabled) => {
+        try {
+          const r = await call(rpc, 'capSetEnabled', { id, enabled: !!enabled })
+          if (r?.ok) setCaps(r.caps || [])
+          else setErr('插件开关失败：' + String(r?.error || '未知错误'))
+        } catch (e) { setErr('插件开关失败：' + String(e?.message || e)) }
+      }
+      const setPsdStat = (id, msg) => setPsdBusy((b) => ({ ...b, [id]: msg }))
+      /* PSD 编辑（能力插件 psd_edit）：用本机 PhotoCraft 打开这张 PSD —— 只是启动它，不常驻 */
+      const psdEditOn = (() => {
+        const c = (caps || []).find((x) => x.id === 'psd_edit')
+        return !!c && c.enabled !== false
+      })()
+      const openPsdInEditor = async (n) => {
+        try {
+          setPsdStat(n.id, '正在打开 PhotoCraft…')
+          const r = await call(rpc, 'psdOpen', { path: n.path || '' })
+          if (r?.ok) setPsdStat(n.id, '已在 PhotoCraft 打开 · 改完保存回同一个 PSD，再点「重做待机」')
+          else setPsdStat(n.id, '打不开：' + String(r?.error || '未知') + (r?.hint ? ' — ' + r.hint : ''))
+        } catch (e) { setPsdStat(n.id, '打开失败：' + String(e?.message || e)) }
+      }
+      /* 用这张 PSD 的图层重新生成待机（不调模型、不花钱） */
+      const rebuildIdleFromPsd = async (n) => {
+        if (String(psdBusy[n.id] || '').indexOf('重建中') === 0) return
+        setPsdStat(n.id, '重建中…（不调模型、不花钱）')
+        try {
+          const r = await call(rpc, 'idleFromPsd', { pid, nodeId: n.id })
+          if (!r?.ok) { setPsdStat(n.id, '失败：' + String(r?.error || '未知')); return }
+          setPsdStat(n.id, `好了 · ${r.foreground ?? r.layer_count ?? 0} 层 · 已生成 Godot / 预览`)
+          setReloadKeyLocal((k) => k + 1)
+        } catch (e) { setPsdStat(n.id, '失败：' + String(e?.message || e)) }
+      }
 
       /* 卡片上能选的模型 = 设置页勾选过的图像模型（按供应商）。
          一次性取回来，不按卡片去问 —— 画布上开十张卡片不该发十次请求。
@@ -1988,6 +2186,159 @@ window.__ModuleLoader__.load({
         return (createPortal && typeof document !== 'undefined' && document.body)
           ? createPortal(box, document.body) : box
       }
+      /* 功能插件面板（modal）：插件列表；每个插件有自己的「设置 ›」子页。 */
+      const renderCapPanel = () => {
+        if (!capOpen) return null
+        const list = caps || []
+        const close = () => { setCapOpen(false); setCapPane('') }
+        const cur = capPane ? list.find((c) => c.id === capPane) : null
+        const VS = {
+          lab: { fontSize: 10, color: '#7d848e', width: 52, flex: '0 0 auto' },
+          inp: { font: 'inherit', fontSize: 10.5, padding: '2px 6px', borderRadius: 5, flex: 1, minWidth: 0,
+                 border: '1px solid rgba(255,255,255,.16)', background: '#1b1e23', color: '#cfd4da', outline: 'none' },
+          btn: { font: 'inherit', fontSize: 10.5, padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
+                 background: 'rgba(77,159,255,.9)', color: '#fff', border: '1px solid transparent' },
+          btn2: { font: 'inherit', fontSize: 10.5, padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
+                  background: 'transparent', color: '#8b9199', border: '1px solid rgba(255,255,255,.16)' },
+          sw: { flex: '0 0 auto', font: 'inherit', fontSize: 10.5, padding: '3px 10px', borderRadius: 12, cursor: 'pointer' },
+        }
+        /* 角色待机自己的设置：识图模型（DeepSeek） */
+        const visionBlock = () => h('div', null,
+          h('div', { style: { fontSize: 10.5, color: '#7d848e', lineHeight: 1.6, margin: '2px 0 8px' } },
+            '用视觉模型看连入的原画，给出一份从底到顶的分层方案并填进卡片的「分层」。'
+            + 'Key 只存本机（config/vision.json），不回显、不进仓库。当前接入：DeepSeek（默认 deepseek-flash）。'),
+          !visionForm ? h('div', { style: { fontSize: 10.5, color: '#7d848e' } }, '读取中…') :
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h('span', { style: VS.lab }, '接口地址'),
+                h('input', { type: 'text', value: visionForm.base || '', placeholder: 'https://api.deepseek.com',
+                  onChange: (e) => setVisionForm({ ...visionForm, base: e.target.value }), style: VS.inp })),
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h('span', { style: VS.lab }, '模型'),
+                h('input', { type: 'text', value: visionForm.model || '', placeholder: 'deepseek-flash',
+                  onChange: (e) => setVisionForm({ ...visionForm, model: e.target.value }), style: VS.inp })),
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h('span', { style: VS.lab }, 'API Key'),
+                h('input', { type: 'password', value: visionForm.api_key || '', autoComplete: 'off', spellCheck: false,
+                  placeholder: (visionInfo?.config?.hasKey ? '已保存（留空不改）' : '填 DeepSeek API Key'),
+                  onChange: (e) => setVisionForm({ ...visionForm, api_key: e.target.value }), style: VS.inp })),
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+                h('button', { type: 'button', onClick: () => saveVision(), style: VS.btn }, '保存识图设置'),
+                visionInfo?.config?.hasKey ? h('button', { type: 'button', onClick: () => clearVisionKey(), style: VS.btn2 }, '清除 Key') : null,
+                h('span', { style: { fontSize: 10, color: '#7d848e' } }, visionMsg ||
+                  (visionInfo?.config?.configured ? ('已配置：' + (visionInfo.config.model || '')) : '未配置（只能回对话里找我规划）')))),
+          /* 拆层 Skill（PSD 前期）：分层 / 遮挡判断 / 抠层提示词可换；动画打包内置 */
+          h('div', { style: { marginTop: 14, paddingTop: 10, borderTop: '1px solid rgba(255,255,255,.08)' } },
+            h('div', { style: { fontSize: 11, color: '#9aa3ad', marginBottom: 4 } }, '拆层方案（Skill）· PSD 前期'),
+            h('div', { style: { fontSize: 10.5, color: '#7d848e', lineHeight: 1.6, marginBottom: 6 } },
+              '决定 PSD 前期怎么分层、怎么辨别遮挡关系、每层怎么写抠补提示词。'
+              + '动画后期（PSD 打包 / Godot 骨骼 / 预览 MP4）始终内置，不受 Skill 影响。'
+              + '在卡片上的「拆层方案」下拉里选。'),
+            (skills || []).length
+              ? (skills || []).map((s) => h('div', {
+                  key: 'sk:' + s.id,
+                  style: { display: 'flex', alignItems: 'baseline', gap: 6, padding: '3px 0', flexWrap: 'wrap' },
+                },
+                  h('b', { style: { fontSize: 10.5, color: '#dfe3e8', flex: '0 0 auto' } }, s.name),
+                  h('span', { style: { fontSize: 9.5, color: '#5f666f', flex: '0 0 auto' } },
+                    (s.builtin ? '内置' : '自定义') + ' · ' + (s.method === 'decompose' ? '整图拆层' : '逐层抠补')),
+                  h('span', { style: { fontSize: 10, color: '#7d848e', minWidth: 0 } }, s.description || '')))
+              : h('div', { style: { fontSize: 10.5, color: '#7d848e' } }, skills ? '没有可选 Skill' : '读取中…'),
+            h('div', { style: { fontSize: 10, color: '#7d848e', lineHeight: 1.6, marginTop: 8 } },
+              '想试别的 Skill：把文件夹放到 ', h('code', { style: { color: '#aeb6c0' } }, skillDirUser || '<数据根>/skills/psd/'),
+              ' 下面的 ', h('code', { style: { color: '#aeb6c0' } }, '<id>/'), '（skill.json + plan.md / layer.md），'
+              + '然后刷新页面即可出现在卡片的「拆层方案」下拉里。'),
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' } },
+              h('button', { type: 'button', onClick: () => openSkillDir(), style: VS.btn2 }, '打开 Skill 文件夹'),
+              h('button', { type: 'button', onClick: () => loadSkills(), style: VS.btn2 }, '刷新列表'),
+              h('span', { style: { fontSize: 10, color: '#7d848e' } }, skillMsg))))
+        const detail = () => h('div', { className: 'yc-style-dialog', onMouseDown: (e) => e.stopPropagation() },
+          h('div', { className: 'hd' },
+            h('button', { type: 'button', onClick: () => setCapPane('') }, '‹ 返回'),
+            h('b', null, (cur.icon || '🧩') + ' ' + cur.title),
+            h('span', { className: 'n' }, cur.enabled ? '已开启' : '已关闭'),
+            h('span', { style: { flex: 1 } }),
+            h('button', { type: 'button', onClick: close }, '关闭')),
+          h('div', { className: 'bd' },
+            h('div', { style: { fontSize: 11, color: '#9aa3ad', lineHeight: 1.7, marginBottom: 8 } }, cur.hint),
+            cur.id === 'idle'
+              ? h('div', { style: { fontSize: 10.5, color: '#7d848e', lineHeight: 1.7 } },
+                  h('div', { style: { fontSize: 11, color: '#9aa3ad', marginBottom: 6 } }, '角色待机 · 由 DSH Agent 按 GameArt 规则制作'),
+                  '卡片上的「开始制作」只是把这张原画交给当前对话的 Agent（相当于替你输入一遍 GameArt 的制作提示词），'
+                  + '不再调用单独的识图 API。Agent 会先用 skill 工具加载 gameart-spine-split 与 gameart-godot-idle 规则：'
+                  + '先看图给拆层计划（谁挡谁、要补什么、预计 Banana 3 调用次数），你确认后才逐层调用 Banana 3 抠补并验收、'
+                  + '打分层 PSD；再按 gameart-godot-idle 规划骨骼、建 Godot 4.5.1 工程并实机验证、录预览 MP4，最后把成果挂回画布。',
+                  h('div', { style: { marginTop: 8, color: '#5f666f' } },
+                    'Banana 3 通道：游绘设置里已配置的图像模型（卡片「模型」可选）；技能文件在 ',
+                    h('code', { style: { color: '#aeb6c0' } }, '数据根\\skills\\agent\\gameart-spine-split 与 gameart-godot-idle'),
+                    '。'))
+              : cur.id === 'psd_edit'
+                ? h('div', { style: { fontSize: 10.5, color: '#7d848e', lineHeight: 1.7 } },
+                    'PhotoCraft 是本机的外部 PSD 编辑器（开源，MIT OR Apache-2.0），平时不启动、不占资源；'
+                    + '点画布上 PSD 卡片的「🎨 PhotoCraft 编辑」才会打开它。'
+                    + '插件本身不需要填任何 Key；装好 PhotoCraft（或设环境变量 YOUHUI_PHOTOCRAFT）后即可用。')
+                : cur.id === 'split'
+                  ? h('div', { style: { fontSize: 10.5, color: '#7d848e', lineHeight: 1.7 } },
+                      '拆图是纯几何操作，没有需要配置的选项。')
+                  : null),
+          h('div', { className: 'ft' },
+            h('span', { style: { fontSize: 10, color: '#5f666f' } }, '插件设置'),
+            h('span', { style: { flex: 1 } }),
+            h('button', {
+              type: 'button', style: { ...VS.btn2, color: cur.enabled ? '#8b9199' : '#9cc8ff' },
+              onClick: () => toggleCap(cur.id, !cur.enabled),
+            }, cur.enabled ? '关闭这个插件' : '打开这个插件'),
+            h('button', { type: 'button', style: VS.btn, onClick: close }, '完成')))
+        const rows = () => h('div', { className: 'yc-style-dialog', onMouseDown: (e) => e.stopPropagation() },
+          h('div', { className: 'hd' },
+            h('b', null, '🧩 功能插件'),
+            h('span', { className: 'n' }, '按需打开 · 关掉省资源'),
+            h('span', { style: { flex: 1 } }),
+            h('button', { type: 'button', onClick: close }, '关闭')),
+          h('div', { className: 'bd' },
+            list.length
+              ? list.map((c) => h('div', {
+                  key: 'cap:' + c.id,
+                  style: { display: 'flex', alignItems: 'center', gap: 8, padding: '9px 0',
+                           borderBottom: '1px solid rgba(255,255,255,.06)' },
+                },
+                  h('span', { style: { fontSize: 17, width: 22, textAlign: 'center', flex: '0 0 auto' } }, c.icon || '🧩'),
+                  h('span', { style: { flex: 1, minWidth: 0 } },
+                    h('b', { style: { fontSize: 12, color: c.enabled ? '#e8e9ec' : '#7d848e' } }, c.title),
+                    h('div', { style: { fontSize: 10.5, color: '#7d848e', lineHeight: 1.65, marginTop: 2 } }, c.hint)),
+                  h('button', {
+                    type: 'button', className: 'capset', title: c.title + ' · 这个插件自己的设置',
+                    onClick: () => { setCapPane(c.id); setVisionMsg('') },
+                    style: { flex: '0 0 auto', font: 'inherit', fontSize: 10.5, padding: '3px 9px', borderRadius: 12,
+                             cursor: 'pointer', background: 'transparent', color: '#9cc8ff',
+                             border: '1px solid rgba(77,159,255,.4)' },
+                  }, '设置 ›'),
+                  h('button', {
+                    type: 'button', className: 'capswitch' + (c.enabled ? ' on' : ''),
+                    title: c.enabled ? '点一下关掉' : '点一下打开',
+                    onClick: () => toggleCap(c.id, !c.enabled),
+                    style: { ...VS.sw,
+                      border: '1px solid ' + (c.enabled ? 'rgba(77,159,255,.6)' : 'rgba(255,255,255,.16)'),
+                      background: c.enabled ? 'rgba(77,159,255,.22)' : 'transparent',
+                      color: c.enabled ? '#9cc8ff' : '#8b9199' },
+                  }, c.enabled ? '已开启' : '已关闭')))
+              : h('div', { style: { fontSize: 11, color: '#7d848e', padding: '10px 0' } },
+                  caps === null ? '读取中…' : '还没有功能插件'),
+            h('div', { style: { fontSize: 10, color: '#5f666f', lineHeight: 1.7, marginTop: 10 } },
+              '关掉的插件：加节点菜单里不列、画布上已有的卡片变成「已关闭」、不能运行。需要时再打开。'
+              + '每个插件的设置都在自己的「设置 ›」里。')),
+          h('div', { className: 'ft' },
+            h('span', { style: { fontSize: 10, color: '#5f666f' } }, '插件商店（自建 / 社区创作后上架）以后再做'),
+            h('span', { style: { flex: 1 } }),
+            h('button', { type: 'button', style: VS.btn, onClick: close }, '完成')))
+        const box = h('div', {
+          className: 'yc-style-modal',
+          onMouseDown: (e) => { if (e.target === e.currentTarget) close() },
+        }, cur ? detail() : rows())
+        return (createPortal && typeof document !== 'undefined' && document.body)
+          ? createPortal(box, document.body) : box
+      }
+
       const renderMjPanel = () => {
         if (!mjOpen) return null
         const n = (nodes || []).find((x) => x.id === mjOpen)
@@ -3851,7 +4202,31 @@ window.__ModuleLoader__.load({
       /* 跑一个工作台。拆图是纯几何、不花钱 —— 不需要 MOCK，也不会扣费。 */
       const runWorkbench = async (n) => {
         if (!n || !n.id) return
-        if (genBusy[n.id] && genBusy[n.id].indexOf('运行中') === 0) return
+        if (genBusy[n.id] && (genBusy[n.id].indexOf('运行中') === 0
+                              || genBusy[n.id].indexOf('生成中') === 0
+                              || genBusy[n.id].indexOf('识图规划中') === 0)) return
+        /* 角色待机：不再用单独的识图 API —— 直接把任务发给当前对话的 DSH Agent
+           （等于替用户输入那句 GameArt 制作提示词）。Agent 会先给拆层计划，等用户确认后再调用 Banana 3。 */
+        if (((n.params || {}).op || '') === 'idle') {
+          const p = n.params || {}
+          const sessionId = String((props && props.sessionId) || CURRENT_SESSION_ID || '')
+          if (!sessionId) {
+            setGenBusy((b) => ({ ...b, [n.id]: '失败：拿不到当前对话会话 —— 请从右侧栏的「游绘」打开画布再点' }))
+            return
+          }
+          setGenBusy((b) => ({ ...b, [n.id]: '运行中… 正在把任务交给 Agent' }))
+          try {
+            const r = await call(rpc, 'idleAgentRun', {
+              pid, nodeId: n.id, sessionId,
+              model: p.model || '', preset: p.preset || 'gameart-full',
+            })
+            if (!r?.ok || r.accepted === false) { setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(r?.error || 'Agent 没有接受任务') })); return }
+            setGenBusy((b) => ({ ...b, [n.id]: '生成中 · 已交给 Agent，等待拆层计划…' }))
+          } catch (e) {
+            setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(e?.message || e) }))
+          }
+          return
+        }
         setGenBusy((b) => ({ ...b, [n.id]: '运行中…' }))
         try {
           const r = await call(rpc, 'workbenchRun', { pid, nodeId: n.id })
@@ -3859,7 +4234,9 @@ window.__ModuleLoader__.load({
             setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(r?.error || '未知') }))
             return
           }
-          setGenBusy((b) => ({ ...b, [n.id]: `好了 · 拆出 ${r.count} 张` }))
+          setGenBusy((b) => ({ ...b, [n.id]: (r && typeof r.foreground === 'number')
+            ? `好了 · 拆出 ${r.foreground} 层` + (r.psd ? ' · PSD / Godot 已生成' : '')
+            : `好了 · 拆出 ${r?.count ?? 0} 张` }))
           setReloadKeyLocal((k) => k + 1)
         } catch (e) {
           setGenBusy((b) => ({ ...b, [n.id]: '失败：' + String(e?.message || e) }))
@@ -4634,7 +5011,31 @@ window.__ModuleLoader__.load({
         const opId = p.op || ''
         const spec = wbSpec(opId)
         const st = genBusy[n.id] || ''
-        const busy = st.indexOf('运行中') === 0
+        const busy = st.indexOf('运行中') === 0 || st.indexOf('生成中') === 0
+        const planRunning = st.indexOf('识图规划中') === 0
+        const visionReady = !!(visionInfo && visionInfo.config && visionInfo.config.configured)
+        const cap = capOfOp(opId)
+        const capOff = !!cap && cap.enabled === false
+
+        /* 这个能力插件被关掉了：只画一张「已关闭」的卡片（不画参数和运行按钮），
+           给一个一键打开的按钮。重活都不加载。 */
+        if (capOff) {
+          return h('div', { className: 'yc-wb' },
+            h('div', { className: 'hd', style: { cursor: 'move' } },
+              h('b', null, (cap.title || (spec && spec.title) || '功能插件') + ' · 已关闭'),
+              h('span', null, cap.icon || '🧩'),
+              h('span', { className: 'sp' })),
+            h('div', { className: 'bd', onMouseDown: (e) => e.stopPropagation() },
+              h('div', null, '这个功能插件现在关着 —— 打开它才能运行。')),
+            h('div', { className: 'ft', onMouseDown: (e) => e.stopPropagation() },
+              h('span', null, '开关在底栏「🧩 插件」里'),
+              h('span', { className: 'sp' }),
+              h('button', {
+                title: '打开「' + (cap.title || '') + '」功能插件',
+                onMouseDown: (e) => e.stopPropagation(),
+                onClick: (e) => { e.stopPropagation(); toggleCap(cap.id, true) },
+              }, '启用')))
+        }
 
         // 连入的节点，按连线顺序（顺序就是"第几张"）
         const ins = (edges || [])
@@ -4654,7 +5055,23 @@ window.__ModuleLoader__.load({
             h('span', { className: 'sp' })),
           h('div', { className: 'bd', onMouseDown: (e) => e.stopPropagation() },
             hint ? h('div', null, hint) : null,
-            spec ? (spec.params || []).map((s) => wbControl(n, s)) : null),
+            spec ? (spec.params || []).map((s) => wbControl(n, s)) : null,
+            /* 旧「AI 识图规划」按钮已停用：角色待机改交 DSH Agent 按 gameart-spine-split 规则看图规划 */
+            false && opId === 'idle' ? h('div', { className: 'row', style: { marginTop: 2, alignItems: 'center' } },
+              h('button', {
+                type: 'button', disabled: planRunning || !ins.length,
+                title: '让识图模型看连入的原画，给出从底到顶的分层方案并填进上面的「分层」（只调一次视觉模型，不抠图）',
+                onMouseDown: (e) => e.stopPropagation(),
+                onClick: (e) => { e.stopPropagation(); planLayersByVision(n) },
+                style: {
+                  font: 'inherit', fontSize: 10.5, padding: '2px 9px', borderRadius: 6, cursor: 'pointer',
+                  background: 'rgba(160,120,255,.16)', color: '#cdb8ff', border: '1px solid rgba(160,120,255,.45)',
+                  whiteSpace: 'nowrap',
+                },
+              }, planRunning ? '识图规划中…' : '✨ AI 识图规划'),
+              h('span', { style: { fontSize: 9.5, color: '#5f666f', lineHeight: 1.5 } },
+                visionReady ? ('识图：' + (visionInfo?.config?.model || 'DeepSeek'))
+                  : '未配置识图模型 → 🧩 插件；或直接问我')) : null),
           h('div', { className: 'ft', onMouseDown: (e) => e.stopPropagation() },
             h('span', null, canRun ? '' : `先连入 ${need} 张`),
             h('span', { className: 'sp' }),
@@ -4663,9 +5080,9 @@ window.__ModuleLoader__.load({
               title: canRun ? (spec.runHint || '') : `还没有连够 ${need} 张图`,
               onMouseDown: (e) => e.stopPropagation(),
               onClick: (e) => { e.stopPropagation(); runWorkbench(n) },
-            }, busy ? '运行中…' : ((spec && spec.run) || '运行'))),
+            }, busy ? (st.indexOf('生成中') === 0 ? '生成中…' : '运行中…') : ((spec && spec.run) || '运行'))),
           st ? h('div', {
-            className: 'st' + (st.indexOf('失败') === 0 ? ' err' : ''),
+            className: 'st' + (st.indexOf('失败') === 0 ? ' err' : '') + (st.indexOf('生成中') === 0 ? ' run' : ''),
             title: st,
           }, st) : null
         )
@@ -4869,6 +5286,29 @@ window.__ModuleLoader__.load({
                       style: isStack ? { position: 'relative', zIndex: 2 } : undefined,
                     }) : null)
                   : renderMediaCard(n),
+                /* PSD 文件卡片：PhotoCraft 编辑（能力插件 psd_edit） / 用这张 PSD 重做待机（不调模型） */
+                (() => {
+                  if (isGen || isWb || isGroup || isStack) return null
+                  const ext = String(n.path || '').split('.').pop().toLowerCase()
+                  if (ext !== 'psd') return null
+                  const b = psdBusy[n.id] || ''
+                  const busy = b.indexOf('重建中') === 0
+                  return h('div', {
+                    className: 'yc-psd-actions',
+                    onMouseDown: (e) => e.stopPropagation(),
+                    onDoubleClick: (e) => e.stopPropagation(),
+                  },
+                    psdEditOn ? h('button', {
+                      type: 'button', title: '用开源 PSD 编辑器 PhotoCraft 打开这张 PSD（只在点的时候启动，不常驻）',
+                      onClick: (e) => { e.stopPropagation(); openPsdInEditor(n) },
+                    }, '🎨 PhotoCraft 编辑') : null,
+                    h('button', {
+                      type: 'button', disabled: busy,
+                      title: '用这张 PSD 的图层重新生成 Godot 骨骼待机 + 预览（不调模型、不花钱）',
+                      onClick: (e) => { e.stopPropagation(); rebuildIdleFromPsd(n) },
+                    }, busy ? '重建中…' : '↻ 重做待机'),
+                    b && !busy ? h('div', { className: 'tip' }, b) : null)
+                })(),
                 /* 结果叠的角标：写这一组一共几张，点开看全部 */
                 isStack ? h('button', {
                   type: 'button',
@@ -5042,6 +5482,12 @@ window.__ModuleLoader__.load({
             onClick: () => setPickerOpen(true),
           }, '＋ 素材'),
 
+          /* 能力插件：画布上的功能插件卡片（拆图 / 角色待机 / 以后更多）的开关面板 */
+          h('button', {
+            className: 'yc-btn', title: '功能插件：打开 / 关闭画布上的能力卡片；每个插件的设置在各自的子页里',
+            onClick: () => { setCapPane(''); setCapOpen((v) => !v) },
+          }, '🧩 插件'),
+
           /* 批量导入本地图片。
              这条路故意不走拖拽 —— 见 importFiles 上面那段注释。 */
           h('button', {
@@ -5119,12 +5565,12 @@ window.__ModuleLoader__.load({
             onClick: () => { setAddOpen(false); addGenCard(addWorld) },
           }, '生图卡片'),
           (nodeTypes || []).filter((t) => t.id === 'workbench').map((t) =>
-            (t.ops || []).map((op) => h('div', {
+            (t.ops || []).filter((op) => op.enabled !== false && capEnabled(op.id)).map((op) => h('div', {
               key: t.id + ':' + op.id,
               className: 'it',
               title: op.hint,
               onClick: () => addNode(t.id, { op: op.id }),
-            }, op.title))),
+            }, (op.icon ? op.icon + ' ' : '') + op.title))),
           /* 分组：不需要选"哪种活"，直接加 */
           (nodeTypes || []).filter((t) => t.id === 'group').map((t) =>
             h('div', {
@@ -5133,7 +5579,8 @@ window.__ModuleLoader__.load({
               title: t.hint,
               onClick: () => addNode(t.id, {}),
             }, t.title)),
-          !nodeTypes ? h('div', { className: 'sub' }, '正在读类型表…') : null
+          !nodeTypes ? h('div', { className: 'sub' }, '正在读类型表…') : null,
+          h('div', { className: 'sub', style: { opacity: .7 } }, '更多功能插件 → 底栏「🧩 插件」')
         ) : null,
 
         err ? h('div', { style: {
@@ -5234,6 +5681,8 @@ window.__ModuleLoader__.load({
         renderImgPanel(),
         /* 全屏提示词编辑（modal，点提示词框右上角的小按钮打开） */
         renderPromptEditor(),
+        /* 功能插件面板（modal）：能力插件开关 */
+        renderCapPanel(),
         /* 风格卡片悬停预览（fixed 浮层，不接鼠标事件） */
         renderStyleHover(),
         /* 风格编辑框 + 素材库选图（modal） */
@@ -5688,6 +6137,7 @@ window.__ModuleLoader__.load({
       ensureCss()
       const rpc = props.rpc
       const Canvas = props.Canvas
+      try { if (props.sessionId) CURRENT_SESSION_ID = String(props.sessionId) } catch { /* 忽略 */ }
 
       const [view, setView] = useState('home')     // home | canvas | settings
       const [pid, setPid] = useState('')
@@ -8199,7 +8649,7 @@ window.__ModuleLoader__.load({
           return () => { openCanvasFn = null }
         }, [])
         if (!open || !pid) return null
-        const node = h(Canvas, { pid, onClose: () => setOpen(false) })
+        const node = h(Canvas, { pid, sessionId: CURRENT_SESSION_ID, onClose: () => setOpen(false) })
         // 挂到 body 才算真全屏：不受侧栏/主区/overlayLayer 任何容器限制
         return createPortal ? createPortal(node, document.body) : node
       }

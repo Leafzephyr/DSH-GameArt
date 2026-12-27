@@ -1901,10 +1901,449 @@ def op_backupImport(root: str, zip_path: str = "", target: str = "") -> dict:
 #
 # 前端"加节点"菜单不写死 —— 从后端读，否则菜单和类型表必然分叉。
 # ══════════════════════════════════════════════════════════════════════
+def op_capList(root: str) -> dict:
+    """能力插件清单（带开关状态）—— 前端「插件」面板用。"""
+    _bootstrap(root)
+    import capplugins
+    return capplugins.list_caps(root)
+
+
+def op_capSetEnabled(root: str, id: str = "", enabled: bool = True) -> dict:
+    """打开 / 关闭一个能力插件。开关落在数据根 data/capabilities.json。"""
+    _bootstrap(root)
+    import capplugins
+    return capplugins.set_enabled(root, id, bool(enabled))
+
+
+def op_idlePrep(root: str, pid: str, node_id: str) -> dict:
+    """「角色待机」长任务前的准备（短操作）：解析连入的原画、层名、档位。"""
+    cfg, projlib, store = _bootstrap(root)
+    import nodetypes
+    import capplugins
+    proj = projlib.load(pid)
+    if not proj:
+        return {"ok": False, "idle": True, "error": "项目不存在"}
+    node = next((n for n in proj.get("nodes") or [] if n.get("id") == node_id), None)
+    if not node:
+        return {"ok": False, "idle": False, "error": "没有这个节点"}
+    if nodetypes.infer(node) != "workbench" or (node.get("params") or {}).get("op") != "idle":
+        return {"ok": False, "idle": False, "error": "这不是「角色待机」插件卡片"}
+    if not capplugins.is_enabled(root, "idle"):
+        return {"ok": False, "idle": True, "error": "功能插件「角色待机」已关闭 —— 先在插件面板打开它"}
+    # 连进来的第一张当原画（连线顺序就是位次）
+    src_id = ""
+    for e in proj.get("edges") or []:
+        if e.get("to") == node_id:
+            src_id = str(e.get("from") or "")
+            if src_id:
+                break
+    src_node = next((n for n in proj.get("nodes") or [] if n.get("id") == src_id), None)
+    aid = (src_node or {}).get("assetId") or ""
+    urls = _asset_url_map(store)
+    rel = urls.get(aid, "")
+    if not rel:
+        return {"ok": False, "idle": True, "error": "「角色待机」还没有连入一张可用的图"}
+    full = os.path.join(root, *rel.split("/"))
+    if not os.path.isfile(full):
+        return {"ok": False, "idle": True, "error": f"找不到连入的原画文件：{rel}"}
+    p = node.get("params") or {}
+    default_layers = nodetypes.op_defaults("idle").get("layers") or (
+        "后披风,双腿与脚,前裳垂布,左臂,法杖与纸符,右臂,前斗篷躯干,头部")
+    raw = str(p.get("layers") or default_layers)
+    for ch in ("，", "、", ";", "；", "\n"):
+        raw = raw.replace(ch, ",")
+    layers = [s.strip() for s in raw.split(",") if s.strip()][:10]
+    if not layers:
+        return {"ok": False, "idle": True, "error": "分层不能为空：至少写一层"}
+    res = str(p.get("quality") or "1K")
+    if res not in ("1K", "2K"):
+        res = "1K"
+    ms = str(p.get("model") or "").strip()
+    if "|" in ms:
+        prov_, mod_ = ms.split("|", 1)
+    else:
+        prov_, mod_ = "apimart", (ms or "nano-banana-3-ext")
+    # 识图模型给这张图每一层的描述（AI 识图规划时随卡片保存）→ 传给逐层抠补提示词。
+    # 没有也没关系（通用模板），但那样就不知道这一层具体长什么样（换角色时会抠错）。
+    plan_notes = {}
+    pn_raw = p.get("planNotes") or p.get("plan_notes")
+    if isinstance(pn_raw, dict):
+        plan_notes = {str(k): str(v) for k, v in pn_raw.items()}
+    elif isinstance(pn_raw, str) and pn_raw.strip():
+        try:
+            pn = json.loads(pn_raw)
+            if isinstance(pn, dict):
+                plan_notes = {str(k): str(v) for k, v in pn.items()}
+        except Exception:                                       # noqa: BLE001
+            plan_notes = {}
+    import genlib
+    # 拆层 Skill（PSD 前期可替换；动画打包内置）。空/未知 → 回退内置并在返回里说明。
+    skill = None
+    skill_warning = ""
+    try:
+        import skilllib
+        want_sid = str(p.get("skill") or "").strip()
+        skill = skilllib.get_skill(root, want_sid)
+        if skill is None:
+            skill = skilllib.get_skill(root, "")
+            skill_warning = f"没有这个拆层 Skill：{want_sid}，已改用内置「{(skill or {}).get('name', '')}」"
+    except Exception:                                           # noqa: BLE001
+        skill = None
+        skill_warning = "拆层 Skill 读取失败，已用内置默认"
+    mode = "extract"
+    if skill and skill.get("method") == "decompose":
+        mode = "decompose"
+    out = {"ok": True, "idle": True, "input": rel, "layers": layers, "resolution": res,
+           "mode": mode,
+           "style": str(p.get("style") or ""),
+           "skill_id": (skill or {}).get("id") or "builtin-per-layer",
+           "skill": (skill and {"id": skill.get("id"), "name": skill.get("name"),
+                                "description": skill.get("description"),
+                                "method": skill.get("method"),
+                                "builtin": skill.get("builtin")}) or None,
+           "plan_notes": plan_notes,
+           "provider": prov_ or "apimart", "model": mod_ or "nano-banana-3-ext",
+           "mock": bool(genlib.mock_on())}
+    if skill_warning:
+        out["skill_warning"] = skill_warning
+    return out
+
+
+def op_agentCardPrep(root: str, pid: str, node_id: str) -> dict:
+    """「角色待机」卡片 → 交给 DSH Agent 制作：解析连入的原画 + 卡片参数。
+    （不再调用识图 API；层数/遮挡/提示词由 Agent 按 gameart-spine-split 规则自己看原画决定。）"""
+    cfg, projlib, store = _bootstrap(root)
+    proj = projlib.load(pid)
+    if not proj:
+        return {"ok": False, "error": "项目不存在"}
+    node = next((n for n in proj.get("nodes") or [] if n.get("id") == node_id), None)
+    if not node:
+        return {"ok": False, "error": "没有这个节点"}
+    src_id = ""
+    for e in proj.get("edges") or []:
+        if e.get("to") == node_id:
+            src_id = str(e.get("from") or "")
+            if src_id:
+                break
+    src_node = next((n for n in proj.get("nodes") or [] if n.get("id") == src_id), None)
+    aid = (src_node or {}).get("assetId") or ""
+    urls = _asset_url_map(store)
+    rel = urls.get(aid, "")
+    if not rel:
+        return {"ok": False, "error": "卡片还没有连入一张可用的图"}
+    full = os.path.join(root, *rel.split("/"))
+    if not os.path.isfile(full):
+        return {"ok": False, "error": f"找不到连入的原画文件：{rel}"}
+    return {"ok": True, "input": rel, "abs": full, "pid": pid, "node_id": node_id,
+            "stage": node.get("stage") or "draft",
+            "params": node.get("params") if isinstance(node.get("params"), dict) else {}}
+
+
+def op_agentAttach(root: str, pid: str, node_id: str = "", files=None) -> dict:
+    """把 Agent 产出的成果文件（PSD/MP4/PNG…）复制进游绘素材库并挂到卡片右边、连回卡片。
+    files: [{"path": "绝对路径", "label": "显示名（可选）", "name": "入库文件名（可选）"}]
+    这一次调用的全部文件自动打成一个分组（组名「角色待机结果 · MM-DD HH:MM」或 files 里给的 group）；
+    同一张卡片再挂一次 → 另起一组，排在上一组下面。"""
+    cfg, projlib, store = _bootstrap(root)
+    proj = projlib.load(pid)
+    if not proj:
+        return {"ok": False, "error": "项目不存在"}
+    card = next((n for n in proj.get("nodes") or [] if n.get("id") == node_id), None)
+    if node_id and not card:
+        return {"ok": False, "error": "没有这个卡片节点"}
+    items = files if isinstance(files, list) else []
+    if not items:
+        return {"ok": False, "error": "files 不能为空"}
+    import time as _t
+    import shutil
+    from generate_once import _add_to_canvas
+    gen_dir = os.path.join(root, "assets", "generated")
+    os.makedirs(gen_dir, exist_ok=True)
+    stamp = _t.strftime("%Y%m%d-%H%M%S")
+    added, warns = [], []
+    rels, labels, sizes, froms = [], {}, {}, {}
+
+    def _hint_of(path: str, ext: str):
+        """给画布卡片算尺寸：图片读像素；PSD 读文件头（宽高在偏移 18/14，大端）；视频读容器头。"""
+        e = ext.lower()
+        try:
+            if e in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
+                from PIL import Image
+                with Image.open(path) as im:
+                    return (im.size[0], im.size[1])
+            if e == ".psd":
+                with open(path, "rb") as fh:
+                    head = fh.read(26)
+                if head[:4] == b"8BPS":
+                    h = int.from_bytes(head[14:18], "big")
+                    w = int.from_bytes(head[18:22], "big")
+                    if w > 0 and h > 0:
+                        return (w, h)
+            if e in (".mp4", ".mov", ".webm", ".mkv", ".avi"):
+                import store as _st
+                from pathlib import Path as _P
+                sz = _st.video_size(_P(path))
+                if sz:
+                    return sz
+        except Exception:                                       # noqa: BLE001
+            pass
+        return None
+
+    for k, it in enumerate(items, 1):
+        if isinstance(it, str):
+            it = {"path": it}
+        if not isinstance(it, dict):
+            continue
+        src = str(it.get("path") or "").strip()
+        if not src:
+            continue
+        if not os.path.isabs(src):
+            src = os.path.join(root, *src.replace("\\", "/").split("/"))
+        if not os.path.isfile(src):
+            warns.append(f"找不到文件：{src}")
+            continue
+        base = os.path.basename(src)
+        stem, ext = os.path.splitext(base)
+        safe = "".join(ch if (ch.isalnum() or ch in "-_.") else "_" for ch in stem)[:70] or "result"
+        dst_name = str(it.get("name") or f"agent__{stamp}__{k:02d}_{safe}{ext}")
+        dst_name = os.path.basename(dst_name)
+        dst = os.path.join(gen_dir, dst_name)
+        try:
+            shutil.copy2(src, dst)
+        except Exception as e:                                  # noqa: BLE001
+            warns.append(f"复制失败 {base}：{type(e).__name__}: {e}")
+            continue
+        rel = "assets/generated/" + dst_name
+        rels.append(rel)
+        labels[rel] = str(it.get("label") or base)
+        froms[rel] = src
+        hint = _hint_of(dst, ext)
+        if hint:
+            sizes[rel] = hint
+
+    if rels:
+        got = _add_to_canvas(root, pid, rels, stage=(card or {}).get("stage") or "draft",
+                             gen_node_id=node_id, sizes=sizes,
+                             group_name="角色待机结果 · " + _t.strftime("%m-%d %H:%M"))
+        by_file = {a.get("file"): a for a in got}
+        for rel in rels:
+            a = by_file.get(rel)
+            if not a:
+                warns.append(f"挂不上：{rel}")
+                continue
+            label = labels.get(rel, "")
+            try:
+                projlib.set_node_name(pid, a["id"], label)
+            except Exception:                                   # noqa: BLE001
+                pass
+            added.append({"id": a.get("id"), "assetId": a.get("assetId"),
+                          "label": label, "rel": rel, "from": froms.get(rel, ""),
+                          "group": a.get("group")})
+    try:
+        import agent_activity
+        if added:
+            agent_activity.set_activity(root, state="done", pid=pid, node_id=node_id,
+                                        stage="完成 · 已挂回画布（%d 项）" % len(added))
+        else:
+            agent_activity.set_activity(root, state="running", pid=pid, node_id=node_id,
+                                        stage="挂回画布失败 · " + (warns[0] if warns else "没有可挂的文件"))
+    except Exception:                                           # noqa: BLE001
+        pass
+    return {"ok": bool(added), "added": added, "warnings": warns,
+            "error": ("" if added else (warns[0] if warns else "没有可挂的文件"))}
+
+
+def op_agentActivity(root: str) -> dict:
+    """画布轮询：当前 Agent 制作进度（<数据根>/data/agent_activity.json）。"""
+    _bootstrap(root)
+    import agent_activity
+    return {"ok": True, "activity": agent_activity.get_activity(root)}
+
+
+def op_skillList(root: str) -> dict:
+    """列出可选的拆层 Skill（内置 + <数据根>/skills/psd/ 下的自定义）。给卡片下拉 / 设置页用。"""
+    _bootstrap(root)
+    import skilllib
+    skills = [skilllib.summary(s) for s in skilllib.list_skills(root)]
+    return {"ok": True, "skills": skills, "default": skilllib.DEFAULT_SKILL_ID,
+            "dir_user": skilllib.user_dir(root), "dir_builtin": skilllib.builtin_dir()}
+
+
+def op_skillOpenDir(root: str) -> dict:
+    """在系统文件管理器里打开/创建用户自定义 Skill 目录（方便放别的 Skill 包）。"""
+    _bootstrap(root)
+    import skilllib
+    d = skilllib.user_dir(root)
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception as e:                                      # noqa: BLE001
+        return {"ok": False, "error": f"建不了 Skill 目录：{type(e).__name__}: {e}"}
+    try:
+        if os.name == "nt":
+            os.startfile(d)                                     # noqa: S606
+        else:
+            import subprocess
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", d],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        return {"ok": True, "dir": d}
+    except Exception as e:                                      # noqa: BLE001
+        return {"ok": False, "dir": d, "error": f"打不开目录（路径在上面）：{type(e).__name__}: {e}"}
+
+
+def _find_photocraft(root: str) -> str:
+    """找本机 PhotoCraft（开源 PSD 编辑器）的可执行文件。环境变量优先，其次数据根 tools/photocraft。"""
+    import glob
+    cands = []
+    env = os.environ.get("YOUHUI_PHOTOCRAFT", "").strip()
+    if env:
+        cands.append(env)
+    for pat in ("tools/photocraft/*.exe", "tools/photocraft/**/*.exe"):
+        cands += sorted(glob.glob(os.path.join(str(root), *pat.split("/")), recursive=("**" in pat)))
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(here)))
+    for pat in ("*.exe", "**/*.exe"):
+        cands += sorted(glob.glob(os.path.join(repo, ".tools", "photocraft", pat), recursive=("**" in pat)))
+    for c in cands:
+        b = os.path.basename(c).lower()
+        if not os.path.isfile(c):
+            continue
+        if b == "photocraft.exe" or (b.startswith("photocraft") and "cli" not in b and "symbol" not in b):
+            return c
+    return ""
+
+
+def op_psdOpen(root: str, path: str = "") -> dict:
+    """能力插件「PSD 编辑」：用本机 PhotoCraft 打开这个 PSD（只启动，不常驻；不花钱）。"""
+    cfg, projlib, store = _bootstrap(root)
+    import capplugins
+    if not capplugins.is_enabled(root, "psd_edit"):
+        return {"ok": False, "error": "功能插件「PSD 编辑」已关闭 —— 先在插件面板打开它"}
+    rel = str(path or "").replace("\\", "/").lstrip("/")
+    full = rel if os.path.isabs(rel) else os.path.join(str(root), *rel.split("/"))
+    if not full.lower().endswith(".psd"):
+        return {"ok": False, "error": "只能对 PSD 文件用 PhotoCraft 打开"}
+    if not os.path.isfile(full):
+        return {"ok": False, "error": f"找不到这个 PSD 文件：{rel}"}
+    exe = _find_photocraft(root)
+    if not exe:
+        return {"ok": False, "error": "本机还没装 PhotoCraft（开源 PSD 编辑器）",
+                "hint": "到 GitHub storytold/photocraft 的 Releases 下载 windows-x64-portable.zip，"
+                        "解压到 <数据根>/tools/photocraft/ 后重试；或设环境变量 YOUHUI_PHOTOCRAFT=exe 的完整路径"}
+    try:
+        import subprocess
+        if os.name == "nt":
+            flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+            proc = subprocess.Popen([exe, full], cwd=os.path.dirname(exe) or None,
+                                    creationflags=flags, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            proc = subprocess.Popen([exe, full], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+        return {"ok": True, "pid": proc.pid, "exe": exe, "file": full}
+    except Exception as e:                                      # noqa: BLE001
+        return {"ok": False, "error": f"启动 PhotoCraft 失败：{type(e).__name__}: {e}"}
+
+
+def op_idleFromPsdPrep(root: str, pid: str, node_id: str) -> dict:
+    """「用改好的 PSD 重做待机」的长任务前准备：输入是一张 PSD 素材节点。"""
+    cfg, projlib, store = _bootstrap(root)
+    import capplugins
+    if not capplugins.is_enabled(root, "idle"):
+        return {"ok": False, "idle": True, "error": "功能插件「角色待机」已关闭 —— 先在插件面板打开它"}
+    proj = projlib.load(pid)
+    if not proj:
+        return {"ok": False, "idle": True, "error": "项目不存在"}
+    node = next((n for n in proj.get("nodes") or [] if n.get("id") == node_id), None)
+    if not node:
+        return {"ok": False, "idle": True, "error": "没有这个节点"}
+    aid = str(node.get("assetId") or "")
+    rel = _asset_url_map(store).get(aid, "")
+    if not rel.lower().endswith(".psd"):
+        return {"ok": False, "idle": True, "error": "这张卡片不是 PSD 文件"}
+    full = os.path.join(str(root), *rel.split("/"))
+    if not os.path.isfile(full):
+        return {"ok": False, "idle": True, "error": f"找不到 PSD 文件：{rel}"}
+    return {"ok": True, "idle": True, "mode": "from_psd", "input": rel,
+            "pid": pid, "node_id": node_id,
+            "provider": "apimart", "model": "nano-banana-3-ext",
+            "resolution": "1K", "mock": False}
+
+
+def op_visionConfigGet(root: str) -> dict:
+    """识图模型配置（给前端）：不含 key 原文，只说有没有。"""
+    _bootstrap(root)
+    import idle_vision
+    return idle_vision.public_config(root)
+
+
+def op_visionConfigSave(root: str, provider: str = "", base: str = "", model: str = "",
+                        api_key: str = "", clear_key: bool = False) -> dict:
+    """保存识图模型配置（Key 只写本机 config/vision.json，不回显）。"""
+    _bootstrap(root)
+    import idle_vision
+    if clear_key:
+        return idle_vision.clear_key(root)
+    return idle_vision.save_config(root, provider=provider or None, base=base or None,
+                                   model=model or None, api_key=api_key or None)
+
+
 def op_nodeTypes(root: str) -> dict:
     _bootstrap(root)
     import nodetypes
-    return {"ok": True, "types": nodetypes.public_list()}
+    import capplugins
+    types = nodetypes.public_list()
+    dis = capplugins.disabled_ids(root)
+    # 「角色待机」的模型下拉：来自设置里勾选的图像模型（供应商 + 模型），不再写死某一家
+    try:
+        cfg0, _pl, _st = _bootstrap(root)
+        data0 = cfg0.load()
+        mopts = []
+        for pidx, pv in (data0.get("providers") or {}).items():
+            for it in ((pv.get("catalog") or {}).get("items") or []):
+                if it.get("kind") == "image" and it.get("on"):
+                    lab = ((cfg0.PROVIDERS.get(pidx) or {}).get("label") or pidx)
+                    mopts.append({"value": f"{pidx}|{it.get('id')}",
+                                  "label": f"{lab} · {it.get('id')}"})
+        seen0 = set()
+        mopts = [x for x in mopts if not (x["value"] in seen0 or seen0.add(x["value"]))]
+        for t0 in types:
+            if t0.get("id") != "workbench":
+                continue
+            for o0 in t0.get("ops") or []:
+                if o0.get("id") != "idle":
+                    continue
+                for prm0 in o0.get("params") or []:
+                    if prm0.get("key") == "model" and mopts:
+                        prm0["options"] = mopts
+                        want0 = "apimart|nano-banana-3-ext"
+                        prm0["default"] = want0 if any(x["value"] == want0 for x in mopts) else mopts[0]["value"]
+                # 拆层方案（Skill）：内置 + <数据根>/skills/psd/ 下自定义的；动画打包始终内置
+                import skilllib
+                sk_list = skilllib.list_skills(root)
+                if sk_list:
+                    sk_opts = [{"value": s["id"],
+                                "label": s["name"] + ("" if s.get("builtin") else "（自定义）")}
+                               for s in sk_list]
+                    for prm0 in o0.get("params") or []:
+                        if prm0.get("key") == "skill":
+                            prm0["options"] = sk_opts
+                            want_s = skilllib.DEFAULT_SKILL_ID
+                            prm0["default"] = want_s if any(x["value"] == want_s for x in sk_opts) else sk_opts[0]["value"]
+    except Exception:                                           # noqa: BLE001
+        pass
+    for t in types:
+        if t.get("id") != "workbench":
+            continue
+        for o in t.get("ops") or []:
+            cap = capplugins.CAPS.get(o.get("id") or "")
+            # 没登记成能力插件的 op（内置老 op）默认可用；登记了的按开关
+            o["enabled"] = (cap is None) or ((o.get("id") or "") not in dis)
+            if cap:
+                o["icon"] = cap.get("icon") or ""
+    return {"ok": True, "types": types}
 
 
 def op_nodeAdd(root: str, pid: str, type: str = "asset", params: dict | None = None,
@@ -1926,11 +2365,22 @@ def op_nodeAdd(root: str, pid: str, type: str = "asset", params: dict | None = N
         if op not in nodetypes.WORKBENCH_OPS:
             return {"ok": False, "error": f"工作台没有这种活：{op}",
                     "available": sorted(nodetypes.WORKBENCH_OPS)}
+        # 能力插件已关闭 → 不让加（不只在界面上藏起来）
+        import capplugins
+        if not capplugins.is_enabled(root, op):
+            return {"ok": False,
+                    "error": f"功能插件「{capplugins.CAPS[op]['title']}」已关闭 —— 先到插件面板打开它"}
         # 默认值从参数声明算，不再有第二份 default_params 表
         merged = nodetypes.op_defaults(op)
         merged.update({k: v for k, v in p.items() if v not in (None, "")})
         merged["op"] = op
         p = merged
+        # 有些工作台内容多（角色待机：说明 + 分层 + 模型 + 质量 + 画风 + 按钮），默认给大一点的卡片
+        ds = nodetypes.WORKBENCH_OPS.get(op, {}).get("default_size")
+        if ds and w is None:
+            w = float(ds[0])
+        if ds and h is None:
+            h = float(ds[1])
 
     # 分组没名字时给个默认名，否则画布上是一块没有标题的框
     title = str(name or params.get("name") if isinstance(params, dict) else name or "")
@@ -2040,6 +2490,11 @@ def op_workbenchRun(root: str, pid: str, node_id: str) -> dict:
     spec = nodetypes.op(op)
     if not spec:
         return {"ok": False, "error": f"这个工作台还不能运行：{op or '(未设置)'}"}
+    # 能力插件已关闭 → 不能运行
+    import capplugins
+    if not capplugins.is_enabled(root, op):
+        return {"ok": False,
+                "error": f"功能插件「{capplugins.CAPS.get(op, {}).get('title', op)}」已关闭 —— 先到插件面板打开它"}
     if op != "split":
         return {"ok": False, "error": f"「{spec['title']}」还没有执行器"}
 
@@ -2192,6 +2647,18 @@ OPS = {
     "nodeParams": op_nodeParams,
     "stackSet": op_stackSet,
     "workbenchRun": op_workbenchRun,
+    "capList": op_capList,
+    "capSetEnabled": op_capSetEnabled,
+    "idlePrep": op_idlePrep,
+    "agentCardPrep": op_agentCardPrep,
+    "agentAttach": op_agentAttach,
+    "agentActivity": op_agentActivity,
+    "idleFromPsdPrep": op_idleFromPsdPrep,
+    "visionConfigGet": op_visionConfigGet,
+    "visionConfigSave": op_visionConfigSave,
+    "skillList": op_skillList,
+    "skillOpenDir": op_skillOpenDir,
+    "psdOpen": op_psdOpen,
 }
 
 

@@ -4,6 +4,7 @@
       ensureCss()
       const rpc = props.rpc
       const Canvas = props.Canvas
+      try { if (props.sessionId) CURRENT_SESSION_ID = String(props.sessionId) } catch { /* 忽略 */ }
 
       const [view, setView] = useState('home')     // home | canvas | settings
       const [pid, setPid] = useState('')

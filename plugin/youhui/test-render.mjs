@@ -226,17 +226,22 @@ console.log('\n— 侧栏标签页契约 —')
 console.log('\n— index.js 里的工具 —')
 {
   const hostSrc = readFileSync(join(HERE, 'index.js'), 'utf-8')
-  const want = ['youhui_recipes', 'youhui_projects', 'youhui_generate']
+  const want = ['youhui_recipes', 'youhui_projects', 'youhui_generate',
+    'youhui_nb3_edit', 'youhui_attach_results', 'youhui_godot_movie']
+  const makers = {
+    youhui_recipes: 'makeRecipesTool', youhui_projects: 'makeProjectsTool',
+    youhui_generate: 'makeGenerateTool', youhui_nb3_edit: 'makeNb3EditTool',
+    youhui_attach_results: 'makeAttachTool', youhui_godot_movie: 'makeGodotMovieTool',
+  }
   const found = want.filter((n) => hostSrc.includes(`name: '${n}'`))
   const missing = want.filter((n) => !found.includes(n))
   console.log(`  定义: ${found.join(', ') || '（无）'}`)
 
   // 也要确认真的注册了（不是只定义了函数）
   const registered = want.filter((n) => {
-    const fn = n.replace('youhui_', '')
-    const cap = fn.charAt(0).toUpperCase() + fn.slice(1)
-    // 直接 ctx.tools.register(...) 或走 bindMount 里的 reg(...) 包装都算注册
-    return new RegExp(`(?:ctx\\.tools\\.register\\(|reg\\()make${cap}Tool`).test(hostSrc)
+    const mk = makers[n]
+    // 直接 ctx.tools.register(...) / 走 bindMount 里的 reg(...) 包装 / toolMakers 表里成对登记都算注册
+    return new RegExp(`(?:ctx\\.tools\\.register\\(|reg\\()${mk}|\\['${n}', \\(\\) => ${mk}`).test(hostSrc)
   })
   console.log(`  注册: ${registered.join(', ') || '（无）'}`)
 
@@ -247,7 +252,7 @@ console.log('\n— index.js 里的工具 —')
     failed++
     console.error(`  ✗ 有 ${want.length - registered.length} 个工具只定义没注册`)
   } else {
-    console.log('  ✓ 三个工具都已定义并注册')
+    console.log(`  ✓ ${want.length} 个工具都已定义并注册`)
   }
 
   // 生成工具必须支持 project 参数（否则「说一句→图出现」不成立）
@@ -1408,7 +1413,7 @@ console.log('\n— 切类型保留参数（kindMem）—')
       return { ok: true }
     }
     const C = mod.__makeCanvas(React, rpcM, fakeCall)
-    const props = { mode: 'full', pid: 'p1', rpc: rpcM, onClose: noop,
+    const props = { mode: 'full', pid: 'p1', sessionId: 'sess-1', rpc: rpcM, onClose: noop,
                     modelChoices: choices, mjSpec: null }
     states.length = 0
     try { renderVia(C, props) } catch {}
@@ -3283,6 +3288,182 @@ console.log('\n— 重复挂载保护（tool already registered）—')
   const miss = hchecks.filter(([, v]) => !v).map(([n]) => n)
   console.log(`  ✓ 重复挂载保护：${hchecks.length - miss.length}/${hchecks.length} 项`)
   if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+}
+
+
+// ---------- 能力插件（画布上的功能插件卡片，可开可关）----------
+console.log('\n— 能力插件（开关 / 卡片 / 面板）—')
+{
+  const TYPES = [
+    { id: 'gen', title: '生图卡片', hint: '' },
+    { id: 'workbench', title: '工作台', hint: '', ops: [
+      { id: 'split', title: '拆图', hint: '把设定稿切成单张', needs: 1, run: '拆图', enabled: true, params: [] },
+      { id: 'idle', title: '角色待机', icon: '🦴', needs: 1, run: '开始制作', enabled: true,
+        hint: '角色立绘 → 拆层 → PSD / Godot',
+        params: [
+          { key: 'layers', label: '分层', type: 'text', default: '双腿与脚,躯干,左臂,右臂,头部' },
+          { key: 'quality', label: '拆层档位', type: 'select', default: '1K',
+            options: [{ value: '1K', label: '1K' }, { value: '2K', label: '2K' }] },
+          { key: 'style', label: '画风补充', type: 'text', default: '' },
+        ] },
+    ] },
+    { id: 'group', title: '分组', hint: '' },
+  ]
+  let CAPS = [
+    { id: 'idle', op: 'idle', title: '角色待机', hint: '角色立绘 → 拆层 → PSD / Godot / 预览', icon: '🦴', enabled: false },
+    { id: 'split', op: 'split', title: '拆图', hint: '把设定稿按角色切开', icon: '✂', enabled: true },
+  ]
+  const calls = []
+  const fakeCall = async (_rpc, ep, body) => {
+    calls.push([ep, body])
+    if (ep === 'capList') return { ok: true, caps: CAPS }
+    if (ep === 'capSetEnabled') {
+      CAPS = CAPS.map((c) => (c.id === body.id ? { ...c, enabled: !!body.enabled } : c))
+      return { ok: true, id: body.id, enabled: body.enabled, caps: CAPS }
+    }
+    if (ep === 'nodeTypes') return { ok: true, types: TYPES }
+    return { ok: true }
+  }
+  const rpcM = { call: async () => ({ ok: true, value: {} }) }
+  const renderVia = (Comp, pr) => expand({ $$el: true, type: Comp, props: pr, children: [] })
+  const find = (tree, pred) => {
+    let found = null
+    ;(function walk(n) {
+      if (!n || found) return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (pred(n)) { found = n; return }
+      ;(n.children || []).forEach(walk)
+    })(tree)
+    return found
+  }
+  const byText = (tree, tag, text) => find(tree, (n) => n.type === tag
+    && (n.children || []).some((k) => typeof k === 'string' && k.indexOf(text) >= 0))
+  try {
+    const C = mod.__makeCanvas(React, rpcM, fakeCall)
+    const props = { mode: 'full', pid: 'p1', sessionId: 'sess-1', rpc: rpcM, onClose: noop,
+                    nodeTypes: TYPES, caps: CAPS, modelChoices: [],
+                    skills: [
+                      { id: 'builtin-per-layer', name: '内置 · 逐层抠补（含遮挡补全）', description: 'd', method: 'extract', builtin: true },
+                      { id: 'builtin-conservative', name: '内置 · 保守拆层（只抠可见，不补画）', description: 'd', method: 'extract', builtin: true },
+                    ],
+                    visionInfo: { providers: [{ id: 'deepseek', label: 'DeepSeek' }],
+                      config: { provider: 'deepseek', base: 'https://api.deepseek.com',
+                                model: 'deepseek-flash', hasKey: false, configured: false } } }
+    states.length = 0
+    try { renderVia(C, props) } catch {}
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = [{
+      id: 'w', path: '', assetId: '', kind: 'work', type: 'workbench', label: '工作台',
+      stage: 'draft', x: 0, y: 0, w: 320, h: 240, aspect: null, archive: null, name: '',
+      cfg: null, params: { op: 'idle', layers: '双腿与脚,躯干', quality: '1K', style: '' },
+    }]
+    let tree = renderVia(C, props)
+    let flat = JSON.stringify(tree)
+    const offCard = flat.includes('已关闭') && flat.includes('打开它才能运行')
+    console.log(`  ✓ 插件关闭时卡片显示「已关闭」=${offCard}`)
+    if (!offCard) { failed++; console.error('     ✗ 关闭的插件卡片没显示已关闭') }
+    const noRun = !byText(tree, 'button', '开始制作')
+    console.log(`  ✓ 关闭时没有运行按钮=${noRun}`)
+    if (!noRun) { failed++; console.error('     ✗ 关闭时还显示运行按钮') }
+    const enBtn = byText(tree, 'button', '启用')
+    if (!enBtn) throw new Error('没找到「启用」按钮')
+    enBtn.props.onClick({ stopPropagation() {} })
+    await new Promise((r) => setTimeout(r, 20))
+    tree = renderVia(C, props)
+    const enCall = calls.filter(([ep]) => ep === 'capSetEnabled').pop()
+    const okToggle = !!enCall && enCall[1].id === 'idle' && enCall[1].enabled === true
+    console.log(`  ✓ 点「启用」→ capSetEnabled(idle, true)=${okToggle}`)
+    if (!okToggle) { failed++; console.error('     ✗ 启用没调用 capSetEnabled') }
+    flat = JSON.stringify(tree)
+    const runNow = byText(tree, 'button', '开始制作')
+    const checks2 = [
+      ['打开后卡片恢复：出现参数「分层」「拆层档位」「画风补充」',
+        flat.includes('分层') && flat.includes('拆层档位') && flat.includes('画风补充')],
+      ['打开后出现运行按钮「开始制作」', !!runNow],
+      ['卡片标题是「角色待机」', flat.includes('角色待机')],
+    ]
+    const miss2 = checks2.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 启用后卡片恢复：${checks2.length - miss2.length}/${checks2.length} 项`)
+    if (miss2.length) { failed++; console.error(`     ✗ 缺: ${miss2.join(', ')}`) }
+
+    // 角色待机：点「开始制作」= 把任务发给当前对话的 DSH Agent（idleAgentRun），不再走识图 API / 旧工作台
+    calls.length = 0
+    const runBtn2 = byText(tree, 'button', '开始制作')
+    if (runBtn2) runBtn2.props.onClick({ stopPropagation() {} })
+    await new Promise((r) => setTimeout(r, 30))
+    const agentCall = calls.find(([ep]) => ep === 'idleAgentRun')
+    const agentOk = !!agentCall && agentCall[1].pid === 'p1' && agentCall[1].nodeId === 'w'
+      && agentCall[1].sessionId === 'sess-1' && !calls.some(([ep]) => ep === 'idlePlan' || ep === 'workbenchRun')
+    console.log(`  ✓ 点「开始制作」→ idleAgentRun（带 sessionId / nodeId），不走识图 API / 旧工作台=${agentOk}`)
+    if (!agentOk) { failed++; console.error('     ✗ 没把角色待机任务发给当前对话的 Agent') }
+
+    // 底栏「🧩 插件」→ 插件面板
+    const plugBtn = byText(tree, 'button', '🧩 插件')
+    const dockOk = !!plugBtn
+    console.log(`  ✓ 底栏有「🧩 插件」按钮=${dockOk}`)
+    if (!dockOk) throw new Error('没找到插件按钮')
+    plugBtn.props.onClick({ stopPropagation() {} })
+    tree = renderVia(C, props)
+    flat = JSON.stringify(tree)
+    const modal = find(tree, (n) => (n.props || {}).className === 'yc-style-modal')
+    const checks3 = [
+      ['点「🧩 插件」→ 弹出功能插件面板', !!modal && flat.includes('功能插件')],
+      ['列出两条插件（角色待机 / 拆图）', flat.includes('角色待机') && flat.includes('拆图')],
+      ['每条都有开关（已开启 / 已关闭）', flat.includes('已开启') && flat.includes('已关闭')],
+      ['有说明「关掉省资源」', flat.includes('关掉省资源')],
+    ]
+    const miss3 = checks3.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 功能插件面板：${checks3.length - miss3.length}/${checks3.length} 项`)
+    if (miss3.length) { failed++; console.error(`     ✗ 缺: ${miss3.join(', ')}`) }
+    // 各插件有各自的设置子页：「识图模型」只在「角色待机」的「设置 ›」里，不在插件列表上
+    const noVisionOnList = !flat.includes('接口地址')
+    const setBtns = []
+    ;(function walk(n) {
+      if (!n) return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (n.type === 'button' && String((n.props || {}).className || '') === 'capset') setBtns.push(n)
+      ;(n.children || []).forEach(walk)
+    })(modal || {})
+    console.log(`  ✓ 插件列表上不再直接放识图模型配置=${noVisionOnList}; 每个插件都有「设置 ›」=${setBtns.length >= 2}`)
+    if (!noVisionOnList || setBtns.length < 2) { failed++; console.error('     ✗ 插件设置没有分开') }
+    if (setBtns[0]) setBtns[0].props.onClick()
+    tree = renderVia(C, props)
+    const sub = JSON.stringify(tree)
+    const subOk = sub.includes('角色待机 · 由 DSH Agent 按 GameArt 规则制作') && sub.includes('gameart-spine-split')
+      && sub.includes('gameart-godot-idle') && !sub.includes('API Key')
+    const backBtn = byText(tree, 'button', '‹ 返回')
+    console.log(`  ✓ 角色待机「设置 ›」说明改为 Agent + GameArt 规则（不再有识图 API 配置）=${subOk}; 有返回=${!!backBtn}`)
+    if (!subOk || !backBtn) { failed++; console.error('     ✗ 角色待机设置页内容不对') }
+    if (backBtn) backBtn.props.onClick()
+    tree = renderVia(C, props)
+    const modalList = find(tree, (n) => (n.props || {}).className === 'yc-style-modal')
+    const backOk = !JSON.stringify(tree).includes('接口地址') && !!modalList
+    console.log(`  ✓ 返回后回到插件列表（识图配置收起）=${backOk}`)
+    if (!backOk) { failed++; console.error('     ✗ 返回不到插件列表') }
+    // 面板里点「拆图」的开关（关掉它）
+    const switches = []
+    ;(function walk(n) {
+      if (!n) return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (n.type === 'button' && String((n.props || {}).className || '').indexOf('capswitch') === 0) switches.push(n)
+      ;(n.children || []).forEach(walk)
+    })(modalList || {})
+    const sw = switches[1]   // 顺序：idle、split → 第二个是「拆图」
+    if (sw) sw.props.onClick()
+    await new Promise((r) => setTimeout(r, 20))
+    const lastCall = calls.filter(([ep]) => ep === 'capSetEnabled').pop()
+    const okSw = !!lastCall && lastCall[1].id === 'split' && lastCall[1].enabled === false
+    console.log(`  ✓ 面板里关掉「拆图」→ capSetEnabled(split, false)=${okSw}`)
+    if (!okSw) { failed++; console.error('     ✗ 面板开关没调 capSetEnabled') }
+
+    // 静态检查：加节点菜单只列启用的 op（双保险：op.enabled 与 capEnabled）
+    const addFilter = src.includes("op.enabled !== false && capEnabled(op.id)")
+    console.log(`  ✓ 加节点菜单按开关过滤=${addFilter}`)
+    if (!addFilter) { failed++; console.error('     ✗ 加节点菜单没有过滤关闭的插件') }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 能力插件: ${e.constructor.name}: ${e.message}`)
+  }
 }
 
 console.log('')

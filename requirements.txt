@@ -4,3 +4,5 @@
 # Python 版本：>= 3.10（代码用了 `X | None` 与 `list[str]` 语法）
 
 Pillow>=10.0
+# 读用户改过的分层 PSD（能力插件「从 PSD 重做待机」用）
+psd-tools>=1.9
