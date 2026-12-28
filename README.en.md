@@ -49,6 +49,8 @@ Restart DSH afterwards; a **游绘** tab appears in the right sidebar.
 | **Asset library** | Every image in one place, reusable across projects, filter by category / verdict |
 | **Archive** | Each image keeps its own record: origin, verdict, relations, destination |
 | **Sheet splitting** | Cut a multi-character sheet into individual figures, unified size, bottom-aligned |
+| **Plugin store** | Curated third-party tools (PhotoCraft for PSD, Concat for video). Official GitHub Releases download with SHA-256 check, one-click install / update, launch / close, configurable auto update checks. Binaries are not bundled |
+| **Quick launch** | PSD card button / double-click opens PhotoCraft; the video card's 「🎬 Concat 剪辑」 button creates a Concat project with the clip on the timeline. A missing tool offers one-click install from the store |
 
 ## Quick start
 
@@ -76,11 +78,11 @@ It is pure geometry: no model call, no cost.
 
 ## Privacy & security
 
-**Nothing leaves your machine.** No telemetry, no analytics, no reporting.
+**Nothing leaves your machine.** No telemetry, no analytics, no reporting. The only network calls besides your configured generation provider are to the official GitHub release pages when you open the plugin store, check for updates, or install a tool.
 
 - Images stay in local `assets/` and `data/`
 - API keys stay in local `config/settings.json` (excluded from git; the UI only shows a mask)
-- Network is used only when you press Generate, and only to the provider **you** configured
+- Network is used when you press Generate (to the provider **you** configured) and by the plugin store for official GitHub release checks / downloads (auto checks can be turned off)
 
 ## License
 

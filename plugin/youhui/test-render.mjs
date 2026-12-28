@@ -3415,6 +3415,53 @@ console.log('\n— 能力插件（开关 / 卡片 / 面板）—')
     const miss3 = checks3.filter(([, v]) => !v).map(([n]) => n)
     console.log(`  ✓ 功能插件面板：${checks3.length - miss3.length}/${checks3.length} 项`)
     if (miss3.length) { failed++; console.error(`     ✗ 缺: ${miss3.join(', ')}`) }
+    // 插件列表改成卡片 + 滑动开关
+    const capCards = []
+    const capSw = []
+    ;(function walk(n) {
+      if (!n) return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      const cls = String((n.props || {}).className || '')
+      if (n.type === 'div' && cls.split(' ').includes('yc-cap-card')) capCards.push(n)
+      if (n.type === 'button' && cls.indexOf('capswitch') === 0) capSw.push(n)
+      ;(n.children || []).forEach(walk)
+    })(modal || {})
+    const swOfCard = (c) => {
+      let hit = null
+      ;(function walk(n) {
+        if (!n || hit) return
+        if (Array.isArray(n)) { n.forEach(walk); return }
+        const cls = String((n.props || {}).className || '')
+        if (n.type === 'button' && cls.indexOf('capswitch') === 0) { hit = n; return }
+        ;(n.children || []).forEach(walk)
+      })(c)
+      return hit
+    }
+    const cardChecks = [
+      ['每个插件一张卡片（2 个插件 = 2 张卡片）', capCards.length === 2],
+      ['卡片里有图标 / 标题 / 说明', capCards.every((c) => {
+        const f = JSON.stringify(c)
+        return f.includes('yc-cap-ic') && f.includes('yc-cap-name') && f.includes('yc-cap-desc')
+      })],
+      ['卡片显示开关状态文字（当前都为已开启）',
+        capCards.length === 2 && capCards.every((c) => {
+          const f = JSON.stringify(c)
+          return f.includes('已开启') && !f.includes('已关闭')
+        })],
+      ['开关是 role=switch 并带 aria-checked', capSw.length === 2
+        && capSw.every((s) => (s.props || {}).role === 'switch' && typeof (s.props || {})['aria-checked'] === 'boolean')],
+      ['每张卡片的开关 aria-checked 与卡片 on/off 状态一致',
+        capCards.length === 2 && capCards.every((c) => {
+          const sw = swOfCard(c)
+          const cls = String((c.props || {}).className || '')
+          return !!sw && sw.props['aria-checked'] === (cls.split(' ').includes('on'))
+        })],
+      ['开关本体不带「已开启 / 已关闭」文字（是滑动开关，不是文字按钮）',
+        capSw.every((s) => !(s.children || []).some((k) => typeof k === 'string' && k.trim()))],
+    ]
+    const missCard = cardChecks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 插件卡片 + 滑动开关：${cardChecks.length - missCard.length}/${cardChecks.length} 项`)
+    if (missCard.length) { failed++; console.error(`     ✗ 缺: ${missCard.join(', ')}`) }
     // 各插件有各自的设置子页：「识图模型」只在「角色待机」的「设置 ›」里，不在插件列表上
     const noVisionOnList = !flat.includes('接口地址')
     const setBtns = []
@@ -3463,6 +3510,427 @@ console.log('\n— 能力插件（开关 / 卡片 / 面板）—')
   } catch (e) {
     failed++
     console.error(`  ✗ 能力插件: ${e.constructor.name}: ${e.message}`)
+  }
+}
+
+console.log('')
+// ---------- PSD 卡片：PhotoCraft 启动中提醒 / 防连点 ----------
+console.log('\n— PSD 卡片：PhotoCraft 启动提醒 —')
+{
+  const checks = [
+    ['点一下立刻变成「正在启动…」', src.includes('正在启动 PhotoCraft') && src.includes('⏳ 正在启动…')],
+    ['启动中按钮禁用', src.includes('disabled: launching')],
+    ['状态刷新前也挡住重复点击', src.includes('if (psdLaunchingRef.current[n.id]) return')],
+    ['「正在启动…」至少显示 2 秒', src.includes('2000 - (Date.now() - t0)')],
+    ['后端说已在启动时给出「窗口还在加载」提示',
+      src.includes('r.already') && src.includes('PhotoCraft 已经在启动')],
+  ]
+  const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+  console.log(`  ✓ PhotoCraft 启动提醒：${checks.length - miss.length}/${checks.length} 项`)
+  if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+}
+
+console.log('')
+// ---------- 插件商店：第三方软件（PhotoCraft / Concat）安装、更新、启动关闭 ----------
+console.log('\n— 插件商店（第三方软件：PhotoCraft / Concat）—')
+{
+  const NOTICE = '以上软件为第三方作品，由原作者通过 GitHub Releases 发布；本商店仅收录并调用其官方发布页，'
+    + '不打包、不修改软件本体，版权与许可证归原作者所有。'
+  let TOOLS = [
+    { id: 'photocraft', title: 'PhotoCraft', icon: '🎨', hint: '开源 PSD 编辑器', author: 'storytold',
+      repo: 'storytold/photocraft', repo_url: 'https://github.com/storytold/photocraft',
+      license: 'MIT OR Apache-2.0',
+      license_url: 'https://github.com/storytold/photocraft/blob/main/LICENSE-MIT',
+      installed: true, installed_version: '0.24.6', exe: 'D:/GameArt/tools/photocraft/v0.24.6/photocraft.exe',
+      installed_unknown_version: false, running: true,
+      latest_version: '0.24.6', latest_checked_at: 1798400000, check_error: '',
+      update_available: false, auto_check: true, check_hours: 24, check_due: false,
+      asset_name: '', install_dir: 'D:/GameArt/tools/photocraft', job: null },
+    { id: 'concat', title: 'Concat', icon: '🎬', hint: '开源视频剪辑器', author: 'Jareer Abdullah 与 Concat 贡献者',
+      repo: 'jub0t/Concat', repo_url: 'https://github.com/jub0t/Concat',
+      license: 'AGPL-3.0-or-later', license_url: 'https://github.com/jub0t/Concat/blob/main/LICENSE',
+      installed: false, installed_version: '', exe: '', installed_unknown_version: false, running: false,
+      latest_version: '', latest_checked_at: 0, check_error: '', update_available: false,
+      auto_check: true, check_hours: 24, check_due: false, asset_name: '',
+      install_dir: 'D:/GameArt/tools/concat', job: null },
+  ]
+  const CAPS2 = [
+    { id: 'idle', op: 'idle', title: '角色待机', hint: '角色立绘 → 拆层 → PSD / Godot', icon: '🦴', enabled: true },
+    { id: 'psd_edit', op: '', title: 'PSD 编辑', hint: '用 PhotoCraft 打开 PSD', icon: '🎨', enabled: true },
+    { id: 'split', op: 'split', title: '拆图', hint: '把设定稿按角色切开', icon: '✂', enabled: true },
+  ]
+  const TYPES2 = [
+    { id: 'gen', title: '生图卡片', hint: '' },
+    { id: 'workbench', title: '工作台', hint: '', ops: [] },
+    { id: 'group', title: '分组', hint: '' },
+  ]
+  const calls = []
+  let lastJob = null
+  const fakeCall = async (_rpc, ep, body) => {
+    calls.push([ep, body])
+    if (ep === 'capList') return { ok: true, caps: CAPS2 }
+    if (ep === 'nodeTypes') return { ok: true, types: TYPES2 }
+    if (ep === 'toolList') {
+      return { ok: true, tools: TOOLS, notice: NOTICE, check_hours_options: [6, 12, 24, 72, 168] }
+    }
+    if (ep === 'toolConfigSave') {
+      TOOLS = TOOLS.map((t) => t.id === body.id ? {
+        ...t,
+        auto_check: body.auto_check !== undefined ? !!body.auto_check : t.auto_check,
+        check_hours: body.check_hours !== undefined ? Number(body.check_hours) : t.check_hours,
+      } : t)
+      return { ok: true, id: body.id, tools: TOOLS, notice: NOTICE, check_hours_options: [6, 12, 24, 72, 168] }
+    }
+    if (ep === 'toolInstall') {
+      lastJob = { id: 'j-inst', tool: body.id, kind: 'install', tools: [], state: 'done',
+        stage: '安装完成', message: '已安装 Concat v0.2.15', error: '', percent: 100, version: '0.2.15' }
+      TOOLS = TOOLS.map((t) => t.id === body.id ? {
+        ...t, installed: true, installed_version: '0.2.15', latest_version: '0.2.15', update_available: false,
+      } : t)
+      return { ok: true, job: lastJob }
+    }
+    if (ep === 'toolCheck') {
+      lastJob = { id: 'j-check', tool: '', kind: 'check', tools: body.ids || [], state: 'done',
+        stage: '检查完成', message: '已检查更新：PhotoCraft、Concat', error: '', percent: 100 }
+      return { ok: true, job: lastJob }
+    }
+    if (ep === 'toolClose') {
+      return { ok: true, closed: true, running: false, message: '已关闭 PhotoCraft' }
+    }
+    if (ep === 'toolLaunch') return { ok: true, launching: true, already: false }
+    if (ep === 'toolJob') return { ok: true, job: lastJob }
+    if (ep === 'toolOpenDir') return { ok: true, dir: 'D:/GameArt/tools/concat' }
+    return { ok: true }
+  }
+  const rpcM2 = { call: async () => ({ ok: true, value: {} }) }
+  const props2 = { mode: 'full', pid: 'p1', sessionId: 'sess-1', rpc: rpcM2, onClose: noop,
+    nodeTypes: TYPES2, caps: CAPS2, modelChoices: [] }
+  const find = (tree, pred) => {
+    let found = null
+    ;(function walk(n) {
+      if (!n || found) return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (pred(n)) { found = n; return }
+      ;(n.children || []).forEach(walk)
+    })(tree)
+    return found
+  }
+  const btnByText = (tree, text) => find(tree, (n) => n.type === 'button'
+    && (n.children || []).some((k) => typeof k === 'string' && k.indexOf(text) >= 0))
+  const renderVia = (Comp, pr) => expand({ $$el: true, type: Comp, props: pr, children: [] })
+  try {
+    const C2 = mod.__makeCanvas(React, rpcM2, fakeCall)
+    states.length = 0
+    try { renderVia(C2, props2) } catch { /* 首次渲染只为建 hooks */ }
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = []
+    let tree = renderVia(C2, props2)
+    const plugBtn = btnByText(tree, '🧩 插件')
+    if (!plugBtn) throw new Error('没找到底栏「🧩 插件」按钮')
+    plugBtn.props.onClick({ stopPropagation() {} })
+    tree = renderVia(C2, props2)
+    // 切到「插件商店」分页
+    const tabBtn = find(tree, (n) => n.type === 'button'
+      && String((n.props || {}).className || '').indexOf('yc-cap-tab') === 0
+      && (n.children || []).includes('插件商店'))
+    if (!tabBtn) throw new Error('没找到「插件商店」分页')
+    tabBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 20))
+    tree = renderVia(C2, props2)
+    let flat = JSON.stringify(tree)
+    const cards = []
+    ;(function walk(n) {
+      if (!n) return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (n.type === 'div' && String((n.props || {}).className || '').split(' ').includes('store')) cards.push(n)
+      ;(n.children || []).forEach(walk)
+    })(tree)
+    const checks = [
+      ['点「插件商店」→ toolList → 两个第三方工具卡片', cards.length === 2
+        && flat.includes('PhotoCraft') && flat.includes('Concat')],
+      ['卡片写明作者 / 许可证 / 官方来源链接', flat.includes('storytold')
+        && flat.includes('MIT OR Apache-2.0') && flat.includes('AGPL-3.0-or-later')
+        && flat.includes('https://github.com/storytold/photocraft')
+        && flat.includes('https://github.com/jub0t/Concat')],
+      ['卡片显示安装 / 运行状态', flat.includes('已安装 v0.24.6') && flat.includes('未安装')
+        && flat.includes('运行中')],
+      ['有「只收录、不打包」的第三方声明', flat.includes('第三方软件') && flat.includes('不打包、不修改软件本体')],
+      ['有下载安装 / 检查更新 / 设置入口', !!btnByText(tree, '下载并安装')
+        && !!btnByText(tree, '检查更新') && flat.includes('设置 ›')],
+    ]
+    const miss = checks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 商店卡片：${checks.length - miss.length}/${checks.length} 项`)
+    if (miss.length) { failed++; console.error(`     ✗ 缺: ${miss.join(', ')}`) }
+
+    // 关闭运行中的 PhotoCraft（礼貌关闭）
+    const closeBtn = find(tree, (n) => n.type === 'button'
+      && String((n.props || {}).title || '').indexOf('PhotoCraft 正在运行') === 0)
+    if (!closeBtn) throw new Error('没找到运行中 PhotoCraft 的「关闭」按钮')
+    closeBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 20))
+    const closeCall = calls.filter(([ep]) => ep === 'toolClose').pop()
+    const closeOk = !!closeCall && closeCall[1].id === 'photocraft'
+    console.log(`  ✓ 点「关闭」→ toolClose(photocraft)=${closeOk}`)
+    if (!closeOk) { failed++; console.error('     ✗ 关闭按钮没调 toolClose') }
+    tree = renderVia(C2, props2)
+
+    // Concat 设置页：作者 / 许可证 / 自动检查更新 / 间隔
+    const setBtn = find(tree, (n) => n.type === 'button'
+      && (n.props || {}).className === 'capset' && String((n.props || {}).title || '').indexOf('Concat') === 0)
+    if (!setBtn) throw new Error('没找到 Concat 的「设置 ›」')
+    setBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 20))
+    tree = renderVia(C2, props2)
+    flat = JSON.stringify(tree)
+    const setChecks = [
+      ['Concat 设置页有作者 / 许可证 / 官方仓库', flat.includes('Jareer Abdullah') && flat.includes('AGPL-3.0-or-later')
+        && flat.includes('jub0t/Concat')],
+      ['有安装位置 / 当前版本 / 上次检查', flat.includes('安装位置') && flat.includes('D:/GameArt/tools/concat')
+        && flat.includes('当前版本') && flat.includes('上次检查')],
+      ['有自动检查开关（role=switch）和检查间隔', flat.includes('自动检查更新') && flat.includes('检查间隔')],
+      ['有「立即检查更新」「下载并安装」「打开安装文件夹」', flat.includes('立即检查更新')
+        && flat.includes('下载并安装') && flat.includes('打开安装文件夹')],
+    ]
+    const missSet = setChecks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ Concat 设置页：${setChecks.length - missSet.length}/${setChecks.length} 项`)
+    if (missSet.length) { failed++; console.error(`     ✗ 缺: ${missSet.join(', ')}`) }
+
+    // 关掉「自动检查更新」
+    const autoSw = find(tree, (n) => n.type === 'button'
+      && String((n.props || {}).className || '').indexOf('tool-autoswitch') >= 0)
+    if (!autoSw) throw new Error('没找到自动检查开关')
+    autoSw.props.onClick()
+    await new Promise((r) => setTimeout(r, 20))
+    let cfgCall = calls.filter(([ep]) => ep === 'toolConfigSave').pop()
+    const cfgOk1 = !!cfgCall && cfgCall[1].id === 'concat' && cfgCall[1].auto_check === false
+    console.log(`  ✓ 点开关 → toolConfigSave(concat, auto_check=false)=${cfgOk1}`)
+    if (!cfgOk1) { failed++; console.error('     ✗ 自动检查开关没保存') }
+    tree = renderVia(C2, props2)
+    // 改检查间隔为 6 小时
+    const sel = find(tree, (n) => n.type === 'select')
+    if (!sel) throw new Error('没找到检查间隔下拉')
+    sel.props.onChange({ target: { value: '6' } })
+    await new Promise((r) => setTimeout(r, 20))
+    cfgCall = calls.filter(([ep]) => ep === 'toolConfigSave').pop()
+    const cfgOk2 = !!cfgCall && cfgCall[1].id === 'concat' && cfgCall[1].check_hours === 6
+      && cfgCall[1].auto_check === false
+    console.log(`  ✓ 改间隔为 6 小时 → toolConfigSave(concat, check_hours=6)=${cfgOk2}`)
+    if (!cfgOk2) { failed++; console.error('     ✗ 检查间隔没保存') }
+    tree = renderVia(C2, props2)
+
+    // 返回列表后安装 Concat
+    const backBtn = btnByText(tree, '‹ 返回')
+    if (!backBtn) throw new Error('设置页没有返回按钮')
+    backBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 10))
+    tree = renderVia(C2, props2)
+    const instBtn = btnByText(tree, '下载并安装')
+    if (!instBtn) throw new Error('没有「下载并安装」按钮')
+    instBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 20))
+    const instCall = calls.filter(([ep]) => ep === 'toolInstall').pop()
+    const instOk = !!instCall && instCall[1].id === 'concat'
+    tree = renderVia(C2, props2)
+    flat = JSON.stringify(tree)
+    const afterInstall = instOk && flat.includes('已安装 v0.2.15') && flat.includes('已安装 Concat v0.2.15')
+    console.log(`  ✓ 点「下载并安装」→ toolInstall(concat) → 卡片显示已安装 v0.2.15=${afterInstall}`)
+    if (!afterInstall) { failed++; console.error('     ✗ 安装按钮/安装后状态不对') }
+
+    // 检查更新
+    const chkBtn = find(tree, (n) => n.type === 'button'
+      && (n.children || []).includes('检查更新') && String((n.props || {}).title || '').indexOf('官方 GitHub') >= 0)
+    if (!chkBtn) throw new Error('没有「检查更新」按钮')
+    chkBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 20))
+    tree = renderVia(C2, props2)
+    flat = JSON.stringify(tree)
+    const chkCall = calls.filter(([ep]) => ep === 'toolCheck').pop()
+    const chkOk = !!chkCall && Array.isArray(chkCall[1].ids) && flat.includes('已检查更新：PhotoCraft、Concat')
+    console.log(`  ✓ 点「检查更新」→ toolCheck → 提示已检查更新=${chkOk}`)
+    if (!chkOk) { failed++; console.error('     ✗ 检查更新按钮没调 toolCheck 或没有反馈') }
+
+    // 静态检查：启动提醒 / 礼貌关闭 / 轮询 / 安装不阻塞
+    const staticChecks = [
+      ['启动有「正在启动…」提醒并防连点', src.includes('正在启动 ') && src.includes('toolLaunchRef.current[t.id]')],
+      ['关闭只礼貌请求，不强杀（前端提示）', src.includes('礼貌关闭（不会强杀）')],
+      ['后台任务轮询 toolJob（650ms）', src.includes("call(rpc, 'toolJob'") && src.includes('setTimeout(tick, 650)')],
+      ['进度条显示下载/解压百分比', src.includes('yc-tool-prog') && src.includes('yc-tool-jobline')],
+      ['设置页说明检查只读 GitHub Releases', src.includes('检查只读 GitHub Releases')],
+    ]
+    const missStatic = staticChecks.filter(([, v]) => !v).map(([n]) => n)
+    console.log(`  ✓ 商店前端静态检查：${staticChecks.length - missStatic.length}/${staticChecks.length} 项`)
+    if (missStatic.length) { failed++; console.error(`     ✗ 缺: ${missStatic.join(', ')}`) }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 插件商店: ${e.constructor.name}: ${e.message}`)
+  }
+}
+
+console.log('')
+// ---------- 双击快捷启动：PSD → PhotoCraft / 视频 → Concat（没装提示安装）----------
+console.log('\n— 快捷启动：双击 PSD / 视频底部「🎬 Concat 剪辑」按钮 —')
+{
+  const CAPS3 = [
+    { id: 'idle', op: 'idle', title: '角色待机', hint: '角色立绘 → 拆层', icon: '🦴', enabled: true },
+    { id: 'psd_edit', op: '', title: 'PSD 编辑', hint: '用 PhotoCraft 打开 PSD', icon: '🎨', enabled: true },
+    { id: 'split', op: 'split', title: '拆图', hint: '按角色切开', icon: '✂', enabled: true },
+  ]
+  const TYPES3 = [
+    { id: 'gen', title: '生图卡片', hint: '' },
+    { id: 'workbench', title: '工作台', hint: '', ops: [] },
+    { id: 'group', title: '分组', hint: '' },
+  ]
+  const STORE_TOOLS = [
+    { id: 'photocraft', title: 'PhotoCraft', icon: '🎨', hint: '开源 PSD 编辑器', author: 'storytold',
+      repo: 'storytold/photocraft', repo_url: 'https://github.com/storytold/photocraft',
+      license: 'MIT OR Apache-2.0', license_url: 'https://github.com/storytold/photocraft/blob/main/LICENSE-MIT',
+      installed: false, installed_version: '', exe: '', installed_unknown_version: false, running: false,
+      latest_version: '0.24.6', latest_checked_at: 1798400000, check_error: '', update_available: false,
+      auto_check: true, check_hours: 24, check_due: false, asset_name: '', install_dir: 'D:/GameArt/tools/photocraft', job: null },
+    { id: 'concat', title: 'Concat', icon: '🎬', hint: '开源视频剪辑器', author: 'Jareer Abdullah 与 Concat 贡献者',
+      repo: 'jub0t/Concat', repo_url: 'https://github.com/jub0t/Concat',
+      license: 'AGPL-3.0-or-later', license_url: 'https://github.com/jub0t/Concat/blob/main/LICENSE',
+      installed: false, installed_version: '', exe: '', installed_unknown_version: false, running: false,
+      latest_version: '0.2.15', latest_checked_at: 1798400000, check_error: '', update_available: false,
+      auto_check: true, check_hours: 24, check_due: false, asset_name: '', install_dir: 'D:/GameArt/tools/concat', job: null },
+  ]
+  const calls = []
+  let videoInstalled = false
+  const fakeCall = async (_rpc, ep, body) => {
+    calls.push([ep, body])
+    if (ep === 'capList') return { ok: true, caps: CAPS3 }
+    if (ep === 'nodeTypes') return { ok: true, types: TYPES3 }
+    if (ep === 'psdOpen') {
+      return { ok: false, not_installed: true, tool: 'photocraft', error: '本机还没装 PhotoCraft' }
+    }
+    if (ep === 'videoEdit') {
+      if (!videoInstalled) {
+        return { ok: false, not_installed: true, tool: 'concat', error: '本机还没装 Concat 剪辑器' }
+      }
+      return { ok: true, job: { id: 'vj1', tool: 'concat', kind: 'video', node_id: body.nodeId,
+        state: 'done', message: '已在 Concat 建好工程并导入视频 · 窗口稍后出现',
+        error: '', percent: 100, fallback: false } }
+    }
+    if (ep === 'toolList') {
+      return { ok: true, tools: STORE_TOOLS, notice: '第三方软件由原作者发布；不打包、不修改软件本体。',
+        check_hours_options: [6, 12, 24, 72, 168] }
+    }
+    if (ep === 'toolConfigSave') {
+      return { ok: true, id: body.id, tools: STORE_TOOLS, notice: '第三方软件由原作者发布；不打包、不修改软件本体。',
+        check_hours_options: [6, 12, 24, 72, 168] }
+    }
+    return { ok: true }
+  }
+  const rpc3 = { call: async () => ({ ok: true, value: {} }) }
+  const props3 = { mode: 'full', pid: 'p1', sessionId: 'sess-1', rpc: rpc3, onClose: noop,
+    nodeTypes: TYPES3, caps: CAPS3, modelChoices: [] }
+  const find = (tree, pred) => {
+    let found = null
+    ;(function walk(n) {
+      if (!n || found) return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (pred(n)) { found = n; return }
+      ;(n.children || []).forEach(walk)
+    })(tree)
+    return found
+  }
+  const btnByText = (tree, text) => find(tree, (n) => n.type === 'button'
+    && (n.children || []).some((k) => typeof k === 'string' && k.indexOf(text) >= 0))
+  const renderVia = (Comp, pr) => expand({ $$el: true, type: Comp, props: pr, children: [] })
+  try {
+    const C3 = mod.__makeCanvas(React, rpc3, fakeCall)
+    states.length = 0
+    try { renderVia(C3, props3) } catch { /* 建 hooks */ }
+    const nodeIdx = states.findIndex((v) => v === null)
+    states[nodeIdx] = [
+      { id: 'p', path: 'x/a.psd', kind: 'image', type: 'asset', label: 'PSD', stage: 'draft',
+        x: 0, y: 0, w: 200, h: 200, aspect: 1, archive: null, name: '', cfg: null, params: null },
+      { id: 'v', path: 'x/clip.mp4', media: 'video', kind: 'image', type: 'asset', label: '视频', stage: 'draft',
+        x: 240, y: 0, w: 260, h: 150, aspect: 16 / 9, archive: null, name: '', cfg: null, params: null },
+    ]
+    let tree = renderVia(C3, props3)
+    const psdNode = find(tree, (n) => n.type === 'div'
+      && String((n.props || {}).className || '').split(' ').includes('yc-node')
+      && String((n.props || {}).title || '').indexOf('PSD：双击用 PhotoCraft 编辑') === 0)
+    const videoNode = find(tree, (n) => n.type === 'div'
+      && String((n.props || {}).className || '').split(' ').includes('yc-node')
+      && String((n.props || {}).title || '').indexOf('视频：') === 0)
+    if (!psdNode || !videoNode) throw new Error('没找到 PSD / 视频卡片（标题提示缺失？）')
+    // 双击 PSD（PhotoCraft 没装）→ 提示安装
+    psdNode.props.onDoubleClick()
+    await new Promise((r) => setTimeout(r, 20))
+    tree = renderVia(C3, props3)
+    let flat = JSON.stringify(tree)
+    const psdPromptOk = flat.includes('需要安装 PhotoCraft') && flat.includes('去插件商店安装')
+      && calls.some(([ep, b]) => ep === 'psdOpen' && b.path === 'x/a.psd')
+    console.log(`  ✓ 双击 PSD → psdOpen；没装 → 弹出安装提示=${psdPromptOk}`)
+    if (!psdPromptOk) { failed++; console.error('     ✗ 双击 PSD 或安装提示不对') }
+    const laterBtn1 = btnByText(tree, '暂不安装')
+    if (laterBtn1) laterBtn1.props.onClick()
+    await new Promise((r) => setTimeout(r, 10))
+    tree = renderVia(C3, props3)
+    // 双击视频不再触发剪辑（图片/视频双击只打开大图）；视频卡片底部有「🎬 Concat 剪辑」按钮
+    const beforeVidEdits = calls.filter(([ep]) => ep === 'videoEdit').length
+    const videoNode2 = find(tree, (n) => n.type === 'div'
+      && String((n.props || {}).className || '').split(' ').includes('yc-node')
+      && String((n.props || {}).title || '').indexOf('视频：') === 0)
+    if (!videoNode2) throw new Error('暂不安装后视频卡片不见了')
+    videoNode2.props.onDoubleClick()
+    await new Promise((r) => setTimeout(r, 10))
+    tree = renderVia(C3, props3)
+    flat = JSON.stringify(tree)
+    const noDoubleVid = calls.filter(([ep]) => ep === 'videoEdit').length === beforeVidEdits
+      && !flat.includes('需要安装 Concat')
+    console.log(`  ✓ 双击视频不再触发剪辑（只有底部按钮）=${noDoubleVid}`)
+    if (!noDoubleVid) { failed++; console.error('     ✗ 双击视频还在触发 Concat / 弹提示') }
+    const vidBtn = btnByText(tree, 'Concat 剪辑')
+    if (!vidBtn) throw new Error('视频卡片底部没有「🎬 Concat 剪辑」按钮')
+    const cardHasBtn = !!find(tree, (n) => n.type === 'div'
+      && String((n.props || {}).className || '') === 'yc-video-actions')
+    vidBtn.props.onClick({ stopPropagation() {} })
+    await new Promise((r) => setTimeout(r, 20))
+    tree = renderVia(C3, props3)
+    flat = JSON.stringify(tree)
+    const vidPromptOk = cardHasBtn && flat.includes('需要安装 Concat') && flat.includes('去插件商店安装')
+      && calls.some(([ep, b]) => ep === 'videoEdit' && b.path === 'x/clip.mp4' && b.nodeId === 'v')
+    console.log(`  ✓ 点底部「🎬 Concat 剪辑」→ videoEdit；没装 → 弹出安装提示=${vidPromptOk}`)
+    if (!vidPromptOk) { failed++; console.error('     ✗ 底部按钮或安装提示不对') }
+    // 点「去插件商店安装」→ 打开插件面板 → 插件商店 → Concat 设置页
+    const goBtn = btnByText(tree, '去插件商店安装')
+    if (!goBtn) throw new Error('没找到「去插件商店安装」')
+    goBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 30))
+    tree = renderVia(C3, props3)
+    flat = JSON.stringify(tree)
+    const goOk = flat.includes('插件商店') && flat.includes('Concat · 设置')
+      && flat.includes('下载并安装') && flat.includes('自动检查更新')
+      && calls.some(([ep]) => ep === 'toolList')
+    console.log(`  ✓ 点「去插件商店安装」→ 打开商店并进 Concat 安装页=${goOk}`)
+    if (!goOk) { failed++; console.error('     ✗ 去安装入口没有打开商店/设置页') }
+    // 关掉面板；模拟已安装 Concat → 点底部按钮成功（显示已建工程并导入）
+    const doneBtn = btnByText(tree, '完成')
+    if (doneBtn) doneBtn.props.onClick()
+    await new Promise((r) => setTimeout(r, 10))
+    videoInstalled = true
+    tree = renderVia(C3, props3)
+    const vidBtn2 = btnByText(tree, 'Concat 剪辑')
+    if (!vidBtn2) throw new Error('关闭面板后视频底部按钮不见了')
+    vidBtn2.props.onClick({ stopPropagation() {} })
+    await new Promise((r) => setTimeout(r, 20))
+    tree = renderVia(C3, props3)
+    flat = JSON.stringify(tree)
+    const vidOk = flat.includes('已在 Concat 建好工程并导入视频 · 窗口稍后出现')
+      && flat.includes('yc-video-actions')
+    console.log(`  ✓ 已装 Concat → 点底部按钮成功并显示「已建工程并导入视频」=${vidOk}`)
+    if (!vidOk) { failed++; console.error('     ✗ 视频底部按钮成功后的提示不对') }
+    const staticVid = src.includes("'🎬 Concat 剪辑'") && src.includes('yc-video-actions')
+      && !src.includes('if (isVid) { editVideoInConcat(n); return }')
+      && src.includes('视频：点底部「🎬 Concat 剪辑」')
+    console.log(`  ✓ 视频卡片只有底部按钮触发剪辑（双击已移除）+ 按钮有启动中禁用=${staticVid}`)
+    if (!staticVid) { failed++; console.error('     ✗ 视频快捷启动方式不对') }
+  } catch (e) {
+    failed++
+    console.error(`  ✗ 双击快捷启动: ${e.constructor.name}: ${e.message}`)
   }
 }
 

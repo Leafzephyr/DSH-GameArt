@@ -289,6 +289,51 @@ def main() -> int:
         finally:
             g2._get_json = real_get
             idle_kit.time.sleep = real_sleep
+
+        # ---- 8. psdOpen：连续点击同一张 PSD 只启动一次（防连点）----
+        import subprocess
+        import time as _tm
+        psd_file = tmp / "assets" / "library" / "demo-click.psd"
+        psd_file.write_bytes(b"8BPS-demo")
+        fake_exe = tmp / "tools" / "photocraft" / "photocraft.exe"
+        fake_exe.parent.mkdir(parents=True, exist_ok=True)
+        fake_exe.write_bytes(b"fake")
+        real_find = studio._find_photocraft
+        real_popen = subprocess.Popen
+        started = []
+
+        class FakeProc:
+            pid = 4242
+
+        def fake_popen(args, **kw):
+            started.append(args)
+            return FakeProc()
+
+        studio._find_photocraft = lambda root_: str(fake_exe)
+        subprocess.Popen = fake_popen
+        studio._PSD_OPEN_RECENT.clear()
+        try:
+            r1 = call(op="psdOpen", path="assets/library/demo-click.psd")
+            r2 = call(op="psdOpen", path="assets/library/demo-click.psd")
+            r3 = call(op="psdOpen", path=str(psd_file))
+            check(r1.get("ok") and not r1.get("already") and r1.get("pid") == 4242,
+                  f"psdOpen 第一次应该启动：{r1}")
+            check(r2.get("ok") and r2.get("already") is True and r2.get("pid") == 4242,
+                  f"psdOpen 连续点击应返回已在启动：{r2}")
+            check(r3.get("ok") and r3.get("already") is True,
+                  "同一个 PSD 的绝对路径 / 相对路径应视为同一次启动")
+            check(len(started) == 1,
+                  f"重复点击不应重复启动 PhotoCraft（实际启动 {len(started)} 次）")
+            key = os.path.normcase(os.path.abspath(str(psd_file)))
+            studio._PSD_OPEN_RECENT[key] = (
+                _tm.monotonic() - studio.PSD_OPEN_DEDUPE_SECONDS - 1, 4242)
+            r4 = call(op="psdOpen", path="assets/library/demo-click.psd")
+            check(r4.get("ok") and not r4.get("already") and len(started) == 2,
+                  "冷却时间过去后应允许重新打开 PhotoCraft")
+        finally:
+            studio._find_photocraft = real_find
+            subprocess.Popen = real_popen
+            studio._PSD_OPEN_RECENT.clear()
         def fake_get_fail(url, key, **kw):
             return {"code": 200, "data": {"status": "failed", "error": {"message": "quota"}}}
         try:
@@ -314,7 +359,8 @@ def main() -> int:
             print("  ✗", f)
         return 1
     print("PASS 能力插件：capList 默认 / nodeTypes enabled / 关掉后拒绝加与跑 / 落盘 / 重开 / "
-          "idlePrep 解析 / 拆层 payload（layer_decomposition+image_urls+data URI）/ 提示词层序 / 轮询结果顺序")
+          "idlePrep 解析 / 拆层 payload（layer_decomposition+image_urls+data URI）/ 提示词层序 / 轮询结果顺序 / "
+          "psdOpen 防连点")
     return 0
 
 

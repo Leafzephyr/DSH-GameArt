@@ -8,6 +8,34 @@
 
 ---
 
+## 0.10.0 — 2026-12-29
+
+### 新增：插件商店（第三方工具：PhotoCraft / Concat）
+
+- 底栏「🧩 插件」面板分成两个分页：「功能插件 / 插件商店」。
+  - 功能插件（角色待机 / PSD 编辑 / 拆图）改成卡片 + 滑动开关；关掉后画布卡片变灰、加节点菜单不列、后端拒绝运行。
+  - 插件商店收录 **PhotoCraft**（开源 PSD 编辑器，MIT OR Apache-2.0，作者 storytold）与 **Concat**（开源视频剪辑器，AGPL-3.0-or-later，作者 Jareer Abdullah 与 Concat 贡献者）。每张卡片写清作者、许可证与官方 GitHub 来源；商店只收录并调用官方发布页，不打包、不修改软件本体，版权与许可证归原作者。
+- **一键安装 / 更新**：从官方 GitHub Releases 下载（后台分段下载、有进度；SHA-256 与发布页一致才安装；zip / MSI 解压到 `<数据根>/tools/<工具>/v<版本>/`），更新成功后清理旧版本；已是最新时提示且不重复下载。
+- **启动 / 礼貌关闭**：商店卡片可启动 / 关闭已安装软件；关闭先发正常关闭请求，不强杀（有未保存弹窗时提示先在软件里保存/处理）；窗口已关但进程残留时安全收尾。
+- **自动检查更新**：每个工具可在设置页配置「自动检查更新」开关与检查间隔（6h / 12h / 24h / 72h / 168h），也可点「立即检查更新」；打开商店时若距上次检查超过间隔才查一次，不后台轮询。检查只读 GitHub Releases。
+- 新后端模块 `src/toolstore.py`（ops：`toolList` / `toolCheck` / `toolInstall` / `toolUpdate` / `toolJob` / `toolConfigSave` / `toolLaunch` / `toolClose` / `toolOpenDir`）；安装与检查更新在后台线程跑，不阻塞常驻 worker。
+
+### 新增：画布快捷启动（PSD / 视频 → 外部编辑器）
+
+- **PSD 卡片**底部「🎨 PhotoCraft 编辑」按钮，或双击 PSD 卡片 → 用 PhotoCraft 打开这张 PSD。启动中按钮显示「⏳ 正在启动…」并禁用（至少 2 秒防连点）；后端对同一 PSD 8 秒内去重，重复点击不会多开。
+- **视频卡片**底部「🎬 Concat 剪辑」按钮 → 后台用 Concat 自带 MCP（`concat --mcp headless`）为该视频建工程（`data/concat_projects/<文件名>_<hash>/`，同一个视频复用已有工程）→ 导入视频 → 放上时间线第一轨起点 → 保存 → 用 `concat --project` 打开窗口。启动中按钮显示「⏳ 正在启动…」并禁用，上方显示进度 / 成功 / 失败提示。双击视频仍只是看大图（不触发剪辑）。
+- **没安装** PhotoCraft / Concat 时，点按钮或双击 PSD 会弹出「需要安装」提示；点「去插件商店安装」直接打开商店并进入对应安装页（可一键安装，或「暂不安装」）。
+- 新 op：`videoEdit`（参数 `path`, `nodeId`）；`psdOpen` 在未安装时返回 `not_installed` + 工具信息。
+- 双击 PSD 仍保留；如果「PSD 编辑」功能插件关闭，双击 PSD 回退为看大图。
+
+### 修复 / 调整
+
+- PhotoCraft 的查找统一走工具商店的版本目录规则（`<数据根>/tools/photocraft/vX.Y.Z/photocraft.exe`，环境变量 `YOUHUI_PHOTOCRAFT` 优先）。
+- 打包白名单补上 `src/toolstore.py`、`plugin/youhui/lib/test_toolstore.py`；npm 包的 `lib/py/` 带上 `toolstore.py`。
+- README 隐私说明补充：插件商店在打开 / 检查更新 / 下载安装时会访问 GitHub 官方发布页（自动检查可在设置里关闭）。
+
+---
+
 ## 0.9.0 — 2026-12-27
 
 ### 新增：能力插件（画布上的功能卡片，可开可关）+ 插件面板

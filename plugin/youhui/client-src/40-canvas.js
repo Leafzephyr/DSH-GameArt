@@ -148,6 +148,71 @@
   background:rgba(77,159,255,.14);color:#9cc8ff;border:1px dashed rgba(77,159,255,.45);white-space:nowrap}
 .yc-style-dialog .ft{display:flex;align-items:center;gap:8px;padding:9px 13px;
   border-top:1px solid rgba(255,255,255,.08);flex:0 0 auto}
+/* 功能插件面板：每个插件一张卡片；右上角是滑动开关 */
+.yc-cap-cards{display:flex;flex-direction:column;gap:8px;padding:8px 0 2px}
+.yc-cap-card{border:1px solid rgba(255,255,255,.09);border-radius:10px;background:rgba(255,255,255,.035);
+  padding:10px 11px 11px;transition:border-color .15s,background .15s}
+.yc-cap-card.on{border-color:rgba(77,159,255,.28);background:rgba(77,159,255,.055)}
+.yc-cap-top{display:flex;align-items:center;gap:9px}
+.yc-cap-ic{flex:0 0 auto;width:30px;height:30px;display:grid;place-items:center;border-radius:8px;
+  background:rgba(255,255,255,.06);font-size:16px;line-height:1}
+.yc-cap-card.off .yc-cap-ic{opacity:.55;filter:grayscale(.5)}
+.yc-cap-tt{flex:1;min-width:0;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.yc-cap-name{font-size:12.5px;font-weight:600;color:#e8e9ec}
+.yc-cap-card.off .yc-cap-name{color:#9aa3ad}
+.yc-cap-st{flex:0 0 auto;font-size:10px}
+.yc-cap-st.on{color:#9cc8ff}
+.yc-cap-st.off{color:#7d848e}
+.yc-cap-desc{font-size:10.5px;color:#8b9199;line-height:1.65;margin-top:6px}
+.yc-cap-card .capset{flex:0 0 auto;font:inherit;font-size:10.5px;padding:3px 9px;border-radius:12px;
+  cursor:pointer;background:transparent;color:#9cc8ff;border:1px solid rgba(77,159,255,.4)}
+.yc-cap-card .capset:hover{background:rgba(77,159,255,.14)}
+/* 插件面板分页：功能插件 / 插件商店（第三方软件） */
+.yc-cap-tabs{display:flex;gap:6px;padding:8px 13px 2px;flex:0 0 auto}
+.yc-cap-tabs button{font:inherit;font-size:10.5px;padding:4px 11px;border-radius:999px;cursor:pointer;
+  background:rgba(255,255,255,.05);color:#9aa3ad;border:1px solid rgba(255,255,255,.1)}
+.yc-cap-tabs button:hover{color:#dfe3e8;border-color:rgba(255,255,255,.3)}
+.yc-cap-tabs button.on{background:rgba(77,159,255,.16);color:#9cc8ff;border-color:rgba(77,159,255,.4)}
+/* 插件商店卡片：第三方工具（作者 / 许可证 / 安装 / 更新 / 启动关闭） */
+.yc-cap-st.warn{color:#ffd479}
+.yc-tool-meta{font-size:10px;color:#5f666f;line-height:1.6;margin-top:6px;display:flex;flex-wrap:wrap;
+  gap:2px 8px;align-items:center}
+.yc-tool-meta a{color:#8fbfff;text-decoration:none}
+.yc-tool-meta a:hover{text-decoration:underline}
+.yc-tool-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.yc-tool-actions button{font:inherit;font-size:10px;padding:3px 9px;border-radius:7px;cursor:pointer;
+  border:1px solid rgba(255,255,255,.16);background:transparent;color:#cfd4da}
+.yc-tool-actions button:hover:not(:disabled){border-color:rgba(255,255,255,.4);color:#fff}
+.yc-tool-actions button.primary{background:#3b82f6;border-color:#4d9fff;color:#fff}
+.yc-tool-actions button.primary:hover:not(:disabled){background:#4d9fff}
+.yc-tool-actions button:disabled{opacity:.5;cursor:default}
+.yc-tool-msg{font-size:10px;color:#9aa3ad;line-height:1.55;margin-top:6px;overflow-wrap:anywhere}
+.yc-tool-progress{margin-top:8px}
+.yc-tool-prog{height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden}
+.yc-tool-prog i{display:block;height:100%;background:#4d9fff;border-radius:999px;transition:width .2s}
+.yc-tool-jobline{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:#9aa3ad;margin-top:5px}
+.yc-tool-info{display:flex;flex-direction:column;gap:4px;margin:2px 0 4px}
+.yc-tool-inforow{display:flex;gap:8px;font-size:10.5px;line-height:1.6;align-items:baseline}
+.yc-tool-inforow .k{flex:0 0 64px;color:#7d848e}
+.yc-tool-inforow .v{flex:1;min-width:0;color:#cfd4da;overflow-wrap:anywhere}
+.yc-tool-inforow .v a{color:#8fbfff;text-decoration:none}
+.yc-tool-inforow .v a:hover{text-decoration:underline}
+.yc-tool-inforow .v code{font-size:9.5px;color:#aeb6c0;word-break:break-all}
+.yc-tool-config{margin-top:10px;padding:9px 10px;border:1px solid rgba(255,255,255,.08);border-radius:9px;
+  background:rgba(255,255,255,.025)}
+.yc-tool-cfgrow{display:flex;align-items:center;gap:8px;font-size:10.5px;color:#cfd4da;min-height:24px}
+.yc-tool-cfgrow select{font:inherit;font-size:10.5px;padding:2px 6px;border-radius:6px;background:#1b1e23;
+  color:#cfd4da;border:1px solid rgba(255,255,255,.16);outline:none}
+.yc-style-dialog .capswitch{position:relative;flex:0 0 auto;box-sizing:border-box;width:36px;height:20px;
+  padding:0;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);
+  cursor:pointer;transition:background .16s,border-color .16s;-webkit-tap-highlight-color:transparent}
+.yc-style-dialog .capswitch::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;
+  border-radius:50%;background:#aeb6c0;box-shadow:0 1px 2px rgba(0,0,0,.4);
+  transition:transform .16s,background .16s}
+.yc-style-dialog .capswitch:hover{border-color:rgba(255,255,255,.38)}
+.yc-style-dialog .capswitch.on{background:#4d9fff;border-color:#4d9fff}
+.yc-style-dialog .capswitch.on::after{transform:translateX(16px);background:#fff}
+.yc-style-dialog .capswitch:focus-visible{outline:2px solid rgba(77,159,255,.7);outline-offset:2px}
 .yc-style-picker .yc-style-dialog{width:min(680px,94vw);height:min(76vh,640px)}
 .yc-style-picker .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px;margin-top:8px}
 .yc-style-picker .cell{position:relative;padding:0;border-radius:6px;overflow:hidden;cursor:pointer;
@@ -185,8 +250,20 @@
   color:#dfe3e8;background:rgba(18,20,24,.82);border:1px solid rgba(255,255,255,.25)}
 .yc-psd-actions button:hover{background:rgba(50,56,68,.95);border-color:rgba(255,255,255,.5)}
 .yc-psd-actions button:disabled{opacity:.55;cursor:default}
+.yc-psd-actions button.is-launching{cursor:progress}
 .yc-psd-actions .tip{position:absolute;left:0;right:0;bottom:100%;font-size:9px;color:#cfd4da;background:rgba(14,16,20,.9);
   padding:2px 5px;border-radius:4px;line-height:1.5;overflow-wrap:anywhere}
+/* 视频卡片底部按钮：🎬 Concat 剪辑 + 状态提示（给右下角播放键留位置） */
+.yc-video-actions{position:absolute;left:4px;right:34px;bottom:4px;z-index:6;display:flex;
+  flex-direction:column;align-items:flex-start;gap:3px}
+.yc-video-actions button{font:inherit;font-size:9.5px;line-height:1.5;padding:1px 7px;border-radius:6px;cursor:pointer;
+  color:#dfe3e8;background:rgba(18,20,24,.82);border:1px solid rgba(255,255,255,.25)}
+.yc-video-actions button:hover{background:rgba(50,56,68,.95);border-color:rgba(255,255,255,.5)}
+.yc-video-actions button:disabled{opacity:.55;cursor:default}
+.yc-video-actions button.is-launching{cursor:progress}
+.yc-video-actions .tip{font-size:9px;color:#cfd4da;background:rgba(14,16,20,.9);
+  padding:2px 5px;border-radius:4px;line-height:1.5;overflow-wrap:anywhere;max-width:100%}
+.yc-video-actions .tip.err{color:#ff9ca1}
 /* 播放中：视频铺满整张卡，**四边不留黑**。
    以前是"顶部一条拖动条 + 下面 contain 视频"，结果是：
      · 拖动条占掉一条高度，视频被压小；
@@ -735,6 +812,199 @@
       const [capPane, setCapPane] = useState('')
       /* PSD 编辑插件：每张 PSD 卡片的操作反馈（空 = 空闲） */
       const [psdBusy, setPsdBusy] = useState({})
+      /* 正在启动 PhotoCraft 的卡片（防连点；state 还没刷新时也能挡住第二次点击） */
+      const psdLaunchingRef = useRef({})
+      /* ══ 插件商店（第三方软件：PhotoCraft / Concat）══
+         只收录 + 从官方源安装 / 更新 / 启动 / 关闭；软件本体不打包进插件。
+         安装 / 检查更新在后端后台线程跑，这里轮询 toolJob。 */
+      const [capTab, setCapTab] = useState('caps')        // caps = 功能插件 | store = 插件商店
+      const [storeTools, setStoreTools] = useState(null)
+      const [storeNotice, setStoreNotice] = useState('')
+      const [storeCheckOpts, setStoreCheckOpts] = useState([6, 12, 24, 72, 168])
+      const [storeMsg, setStoreMsg] = useState('')
+      const [toolJobs, setToolJobs] = useState({})
+      const [toolMsg, setToolMsg] = useState({})
+      const [toolLaunching, setToolLaunching] = useState({})
+      const [toolSettingsMsg, setToolSettingsMsg] = useState('')
+      const toolLaunchRef = useRef({})
+      const toolPollRef = useRef({})
+      const toolAutoRef = useRef({})
+      /* 单击双击画布卡片时的快捷启动：没装 → 弹安装提示；视频 → 后台建 Concat 工程再打开 */
+      const [toolPrompt, setToolPrompt] = useState(null)
+      const [editBusy, setEditBusy] = useState({})
+      const [videoBusy, setVideoBusy] = useState({})
+      const videoJobsRef = useRef({})
+      const VIDEO_EXTS = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', 'flv', 'wmv', 'mpg', 'mpeg', 'ts', 'mts', 'm2ts', '3gp']
+      const isVideoPath = (p) => VIDEO_EXTS.indexOf(String(p || '').split('.').pop().toLowerCase()) >= 0
+      const isCapEnabled = (id) => {
+        const c = (caps || []).find((x) => x.id === id)
+        return !c || c.enabled !== false
+      }
+      const toolHoursLabel = (hrs) => {
+        const n = Number(hrs)
+        if (n === 6) return '每 6 小时'
+        if (n === 12) return '每 12 小时'
+        if (n === 24) return '每天'
+        if (n === 72) return '每 3 天'
+        if (n === 168) return '每周'
+        return '每 ' + n + ' 小时'
+      }
+      const activeInstallJob = (tid) => {
+        const t = (storeTools || []).find((x) => x.id === tid)
+        if (t && t.job && t.job.state === 'running') return t.job
+        return Object.values(toolJobs).find((j) => j && j.state === 'running'
+          && j.kind !== 'check' && j.tool === tid) || null
+      }
+      const isCheckingTool = (tid) => Object.values(toolJobs).some((j) => j && j.state === 'running'
+        && j.kind === 'check' && (j.tools || []).indexOf(tid) >= 0)
+      const finishToolJob = (j) => {
+        if (!j) return
+        if (j.kind === 'check') {
+          if (j.state === 'error') setStoreMsg('检查更新失败：' + String(j.error || j.message || '未知'))
+          else setStoreMsg(String(j.message || '检查完成'))
+        } else {
+          const tid = j.tool || ''
+          setToolMsg((m) => ({ ...m, [tid]: j.state === 'done'
+            ? String(j.message || '完成')
+            : ('失败：' + String(j.error || j.message || '未知')) }))
+        }
+        loadStoreTools()
+      }
+      const pollToolJob = (jid, tid) => {
+        if (!jid || toolPollRef.current[jid]) return
+        toolPollRef.current[jid] = true
+        const tick = async () => {
+          try {
+            const r = await call(rpc, 'toolJob', { id: jid })
+            const j = r?.job
+            if (!j) { delete toolPollRef.current[jid]; return }
+            setToolJobs((m) => ({ ...m, [jid]: j }))
+            if (j.state === 'running') {
+              setTimeout(tick, 650)
+            } else {
+              delete toolPollRef.current[jid]
+              finishToolJob(j)
+            }
+          } catch (e) {
+            delete toolPollRef.current[jid]
+            setStoreMsg('任务状态读取失败：' + String(e?.message || e))
+          }
+        }
+        setTimeout(tick, 250)
+      }
+      const acceptToolJob = (j, tid) => {
+        if (!j) return
+        setToolJobs((m) => ({ ...m, [j.id]: j }))
+        if (j.state === 'running') {
+          setStoreMsg(j.kind === 'check' ? '正在检查更新…' : '')
+          pollToolJob(j.id, tid)
+        } else {
+          finishToolJob(j)
+        }
+      }
+      const loadStoreTools = async () => {
+        try {
+          const r = await call(rpc, 'toolList', {})
+          if (!r?.ok) { setStoreMsg('读取插件商店失败：' + String(r?.error || '未知')); return }
+          const ts = r.tools || []
+          setStoreTools(ts)
+          setStoreNotice(String(r.notice || ''))
+          if (Array.isArray(r.check_hours_options) && r.check_hours_options.length) {
+            setStoreCheckOpts(r.check_hours_options)
+          }
+          ts.forEach((t) => {
+            const j = t.job
+            if (j && j.state === 'running') {
+              setToolJobs((m) => ({ ...m, [j.id]: j }))
+              pollToolJob(j.id, t.id)
+            }
+          })
+          const due = ts.filter((t) => t.auto_check && t.check_due
+            && !toolAutoRef.current['auto:' + t.id]
+            && !(t.job && t.job.state === 'running'))
+          if (due.length) {
+            due.forEach((t) => { toolAutoRef.current['auto:' + t.id] = true })
+            checkToolUpdates(due.map((t) => t.id), true)
+          }
+        } catch (e) { setStoreMsg('读取插件商店失败：' + String(e?.message || e)) }
+      }
+      const checkToolUpdates = async (ids, silent) => {
+        if (!ids || !ids.length) return
+        if (!silent) setStoreMsg('正在检查更新…')
+        try {
+          const r = await call(rpc, 'toolCheck', { ids })
+          if (!r?.ok) { setStoreMsg('检查更新失败：' + String(r?.error || '未知')); return }
+          acceptToolJob(r.job, '')
+        } catch (e) { setStoreMsg('检查更新失败：' + String(e?.message || e)) }
+      }
+      const startToolInstall = async (t) => {
+        if (!t) return
+        if (activeInstallJob(t.id)) return
+        if (t.installed && t.running) {
+          setToolMsg((m) => ({ ...m, [t.id]: '先点「关闭」，再更新 ' + t.title }))
+          return
+        }
+        setToolMsg((m) => ({ ...m, [t.id]: t.installed ? ('开始更新 ' + t.title + '…') : ('开始下载安装 ' + t.title + '…') }))
+        try {
+          const r = await call(rpc, 'toolInstall', { id: t.id })
+          if (!r?.ok) {
+            setToolMsg((m) => ({ ...m, [t.id]: '失败：' + String(r?.error || '未知') + (r?.hint ? ' — ' + r.hint : '') }))
+            return
+          }
+          acceptToolJob(r.job, t.id)
+        } catch (e) { setToolMsg((m) => ({ ...m, [t.id]: '失败：' + String(e?.message || e) })) }
+      }
+      const saveToolConfig = async (tid, patch) => {
+        setToolSettingsMsg('保存中…')
+        try {
+          const r = await call(rpc, 'toolConfigSave', { id: tid, ...patch })
+          if (!r?.ok) { setToolSettingsMsg('保存失败：' + String(r?.error || '未知')); return }
+          if (Array.isArray(r.tools)) setStoreTools(r.tools)
+          if (Array.isArray(r.check_hours_options) && r.check_hours_options.length) {
+            setStoreCheckOpts(r.check_hours_options)
+          }
+          setToolSettingsMsg('已保存')
+        } catch (e) { setToolSettingsMsg('保存失败：' + String(e?.message || e)) }
+      }
+      const launchTool = async (t) => {
+        if (!t || toolLaunchRef.current[t.id]) return
+        toolLaunchRef.current[t.id] = true
+        setToolLaunching((m) => ({ ...m, [t.id]: true }))
+        setToolMsg((m) => ({ ...m, [t.id]: '正在启动 ' + t.title + '…' }))
+        const t0 = Date.now()
+        try {
+          const r = await call(rpc, 'toolLaunch', { id: t.id })
+          const wait = Math.max(0, 900 - (Date.now() - t0))
+          if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
+          if (r?.ok) {
+            setToolMsg((m) => ({ ...m, [t.id]: r.already
+              ? (t.title + ' 已经在运行 · 请在任务栏切换窗口')
+              : (t.title + ' 已启动 · 窗口稍后出现') }))
+          } else setToolMsg((m) => ({ ...m, [t.id]: '打不开：' + String(r?.error || '未知') }))
+        } catch (e) {
+          setToolMsg((m) => ({ ...m, [t.id]: '打开失败：' + String(e?.message || e) }))
+        } finally {
+          toolLaunchRef.current[t.id] = false
+          setToolLaunching((m) => ({ ...m, [t.id]: false }))
+          loadStoreTools()
+        }
+      }
+      const closeTool = async (t) => {
+        if (!t) return
+        setToolMsg((m) => ({ ...m, [t.id]: '正在关闭 ' + t.title + '…' }))
+        try {
+          const r = await call(rpc, 'toolClose', { id: t.id })
+          if (r?.ok) setToolMsg((m) => ({ ...m, [t.id]: String(r.message || ('已关闭 ' + t.title)) }))
+          else setToolMsg((m) => ({ ...m, [t.id]: '关不掉：' + String(r?.error || '未知') }))
+        } catch (e) { setToolMsg((m) => ({ ...m, [t.id]: '关闭失败：' + String(e?.message || e) })) }
+        loadStoreTools()
+      }
+      const openToolDir = async (tid) => {
+        try {
+          const r = await call(rpc, 'toolOpenDir', { id: tid })
+          setToolSettingsMsg(r?.ok ? ('已打开：' + String(r.dir || '')) : ('打不开：' + String(r?.error || '未知')))
+        } catch (e) { setToolSettingsMsg('打不开：' + String(e?.message || e)) }
+      }
       useEffect(() => {
         if (!rpc) return
         let alive = true
@@ -850,13 +1120,146 @@
         const c = (caps || []).find((x) => x.id === 'psd_edit')
         return !!c && c.enabled !== false
       })()
-      const openPsdInEditor = async (n) => {
+      /* 双击视频卡片：后台为这个视频准备 Concat 工程（已有则复用），保存后启动 Concat 窗口。 */
+      const finishVideoJob = (j, nodeId) => {
+        delete videoJobsRef.current[nodeId]
+        setVideoBusy((b) => ({ ...b, [nodeId]: false }))
+        if (!j) return
+        if (j.state === 'done') {
+          setEditBusy((b) => ({ ...b, [nodeId]: String(j.message || '已在 Concat 打开') }))
+        } else if (j.not_installed) {
+          setEditBusy((b) => ({ ...b, [nodeId]: '' }))
+          setToolPrompt({ tool: j.tool || 'concat', title: 'Concat', what: '视频剪辑插件' })
+        } else {
+          setEditBusy((b) => ({ ...b, [nodeId]: '打不开剪辑：' + String(j.error || j.message || '未知') }))
+        }
+      }
+      const handleVideoJob = (j, nodeId) => {
+        if (!j) return
+        if (j.state !== 'running') { finishVideoJob(j, nodeId); return }
+        setEditBusy((b) => ({ ...b, [nodeId]: String(j.stage || '正在启动 Concat 剪辑…') }))
+        setTimeout(async () => {
+          try {
+            const r = await call(rpc, 'toolJob', { id: j.id })
+            const jj = r?.job
+            if (!jj) {
+              delete videoJobsRef.current[nodeId]
+              setVideoBusy((b) => ({ ...b, [nodeId]: false }))
+              setEditBusy((b) => ({ ...b, [nodeId]: '任务状态丢了（worker 可能重启），请再点一次「🎬 Concat 剪辑」' }))
+              return
+            }
+            handleVideoJob(jj, nodeId)
+          } catch (e) {
+            delete videoJobsRef.current[nodeId]
+            setVideoBusy((b) => ({ ...b, [nodeId]: false }))
+            setEditBusy((b) => ({ ...b, [nodeId]: '读取 Concat 任务失败：' + String(e?.message || e) }))
+          }
+        }, 500)
+      }
+      const editVideoInConcat = async (n) => {
+        if (!n || videoJobsRef.current[n.id]) return
+        const nodeId = n.id
+        videoJobsRef.current[nodeId] = 'starting'
+        setVideoBusy((b) => ({ ...b, [nodeId]: true }))
+        setEditBusy((b) => ({ ...b, [nodeId]: '正在启动 Concat 剪辑…' }))
         try {
-          setPsdStat(n.id, '正在打开 PhotoCraft…')
+          const r = await call(rpc, 'videoEdit', { path: n.path || '', nodeId })
+          if (!r?.ok) {
+            delete videoJobsRef.current[nodeId]
+            setVideoBusy((b) => ({ ...b, [nodeId]: false }))
+            if (r?.not_installed) {
+              setEditBusy((b) => ({ ...b, [nodeId]: '' }))
+              setToolPrompt({ tool: r.tool || 'concat', title: 'Concat', what: '视频剪辑插件' })
+            } else {
+              setEditBusy((b) => ({ ...b, [nodeId]: '打不开剪辑：' + String(r?.error || '未知')
+                + (r?.hint ? ' — ' + r.hint : '') }))
+            }
+            return
+          }
+          if (!r.job) {
+            delete videoJobsRef.current[nodeId]
+            setVideoBusy((b) => ({ ...b, [nodeId]: false }))
+            return
+          }
+          videoJobsRef.current[nodeId] = r.job.id
+          handleVideoJob(r.job, nodeId)
+        } catch (e) {
+          delete videoJobsRef.current[nodeId]
+          setVideoBusy((b) => ({ ...b, [nodeId]: false }))
+          setEditBusy((b) => ({ ...b, [nodeId]: '打开失败：' + String(e?.message || e) }))
+        }
+      }
+      /* 没装插件时的提示：点「去插件商店安装」→ 打开商店并进到该工具的安装页 */
+      const goInstallTool = async (tp) => {
+        if (!tp) return
+        setToolPrompt(null)
+        setCapTab('store'); setCapPane(''); setStoreMsg('')
+        setCapOpen(true)
+        try {
+          await loadStoreTools()
+          setCapPane('tool:' + tp.tool)
+        } catch { /* loadStoreTools 自己会显示错误 */ }
+      }
+      const renderToolPrompt = () => {
+        if (!toolPrompt) return null
+        const tp = toolPrompt
+        return h('div', {
+          className: 'yc-style-modal',
+          onMouseDown: (e) => { if (e.target === e.currentTarget) setToolPrompt(null) },
+        }, h('div', {
+          className: 'yc-style-dialog', style: { width: 'min(420px, 94vw)' },
+          onMouseDown: (e) => e.stopPropagation(),
+        },
+          h('div', { className: 'hd' },
+            h('b', null, '需要安装 ' + tp.title),
+            h('span', { className: 'n' }, tp.what),
+            h('span', { style: { flex: 1 } }),
+            h('button', { type: 'button', onClick: () => setToolPrompt(null) }, '关闭')),
+          h('div', { className: 'bd' },
+            h('div', { style: { fontSize: 11, color: '#cfd4da', lineHeight: 1.75, margin: '6px 0' } },
+              tp.what + '是外部软件「' + tp.title + '」，这台电脑上还没安装。'),
+            h('div', { style: { fontSize: 10.5, color: '#8b9199', lineHeight: 1.7 } },
+              '到「插件商店」从官方 GitHub Releases 一键下载安装（免费，不随本插件打包）。装好后再点卡片上的按钮就能直接用。')),
+          h('div', { className: 'ft' },
+            h('span', { style: { fontSize: 10, color: '#5f666f' } }, '第三方软件 · 归原作者所有'),
+            h('span', { style: { flex: 1 } }),
+            h('button', {
+              type: 'button', className: 'yc-prompt-later',
+              style: { font: 'inherit', fontSize: 10.5, padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
+                       background: 'transparent', color: '#8b9199', border: '1px solid rgba(255,255,255,.16)' },
+              onClick: () => setToolPrompt(null),
+            }, '暂不安装'),
+            h('button', {
+              type: 'button', className: 'yc-prompt-install',
+              style: { font: 'inherit', fontSize: 10.5, padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
+                       background: 'rgba(77,159,255,.9)', color: '#fff', border: '1px solid transparent' },
+              onClick: () => goInstallTool(tp),
+            }, '去插件商店安装'))))
+      }
+      const openPsdInEditor = async (n) => {
+        if (psdLaunchingRef.current[n.id]) return
+        psdLaunchingRef.current[n.id] = true
+        const t0 = Date.now()
+        try {
+          setPsdStat(n.id, '正在启动 PhotoCraft…（第一次打开可能要等几秒）')
           const r = await call(rpc, 'psdOpen', { path: n.path || '' })
-          if (r?.ok) setPsdStat(n.id, '已在 PhotoCraft 打开 · 改完保存回同一个 PSD，再点「重做待机」')
-          else setPsdStat(n.id, '打不开：' + String(r?.error || '未知') + (r?.hint ? ' — ' + r.hint : ''))
-        } catch (e) { setPsdStat(n.id, '打开失败：' + String(e?.message || e)) }
+          if (!r?.ok && r?.not_installed) {
+            setPsdStat(n.id, '')
+            setToolPrompt({ tool: r.tool || 'photocraft', title: 'PhotoCraft', what: 'PSD 编辑插件' })
+            return
+          }
+          // 后端 Popen 很快返回；让「正在启动…」至少显示 2 秒，慢机器上用户才看得到
+          const wait = Math.max(0, 2000 - (Date.now() - t0))
+          if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
+          if (r?.ok) {
+            if (r.already) setPsdStat(n.id, 'PhotoCraft 已经在启动 · 窗口可能还在加载，请再等几秒（不要连续点）')
+            else setPsdStat(n.id, 'PhotoCraft 已发出启动 · 窗口稍后出现；改完保存回同一个 PSD，再点「重做待机」')
+          } else setPsdStat(n.id, '打不开：' + String(r?.error || '未知') + (r?.hint ? ' — ' + r.hint : ''))
+        } catch (e) {
+          setPsdStat(n.id, '打开失败：' + String(e?.message || e))
+        } finally {
+          psdLaunchingRef.current[n.id] = false
+        }
       }
       /* 用这张 PSD 的图层重新生成待机（不调模型、不花钱） */
       const rebuildIdleFromPsd = async (n) => {
@@ -1746,8 +2149,14 @@
       const renderCapPanel = () => {
         if (!capOpen) return null
         const list = caps || []
-        const close = () => { setCapOpen(false); setCapPane('') }
-        const cur = capPane ? list.find((c) => c.id === capPane) : null
+        const close = () => {
+          setCapOpen(false); setCapPane(''); setToolSettingsMsg(''); setStoreMsg('')
+          toolAutoRef.current = {}
+        }
+        const toolCur = capPane && capPane.indexOf('tool:') === 0
+          ? (storeTools || []).find((t) => t.id === capPane.slice(5)) || null
+          : null
+        const cur = capPane && !toolCur ? list.find((c) => c.id === capPane) : null
         const VS = {
           lab: { fontSize: 10, color: '#7d848e', width: 52, flex: '0 0 auto' },
           inp: { font: 'inherit', fontSize: 10.5, padding: '2px 6px', borderRadius: 5, flex: 1, minWidth: 0,
@@ -1756,7 +2165,6 @@
                  background: 'rgba(77,159,255,.9)', color: '#fff', border: '1px solid transparent' },
           btn2: { font: 'inherit', fontSize: 10.5, padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
                   background: 'transparent', color: '#8b9199', border: '1px solid rgba(255,255,255,.16)' },
-          sw: { flex: '0 0 auto', font: 'inherit', fontSize: 10.5, padding: '3px 10px', borderRadius: 12, cursor: 'pointer' },
         }
         /* 角色待机自己的设置：识图模型（DeepSeek） */
         const visionBlock = () => h('div', null,
@@ -1845,52 +2253,228 @@
               onClick: () => toggleCap(cur.id, !cur.enabled),
             }, cur.enabled ? '关闭这个插件' : '打开这个插件'),
             h('button', { type: 'button', style: VS.btn, onClick: close }, '完成')))
+        /* 插件商店卡片：第三方工具（作者 / 许可证 / 来源 / 安装更新 / 启动关闭） */
+        const renderToolCard = (t) => {
+          const msg = String(toolMsg[t.id] || '')
+          const aj = activeInstallJob(t.id)
+          const checking = isCheckingTool(t.id)
+          const launching = !!toolLaunching[t.id]
+          const busy = !!aj
+          const canUpdate = !!(t.installed && t.update_available)
+          const launchLabel = t.running ? '关闭' : (launching ? '启动中…' : '启动')
+          const installLabel = canUpdate
+            ? ('更新到 v' + t.latest_version)
+            : (!t.installed ? ('下载并安装' + (t.latest_version ? ' v' + t.latest_version : '')) : '')
+          return h('div', {
+            key: 'tool:' + t.id,
+            className: 'yc-cap-card store ' + (t.installed ? 'on' : 'off'),
+          },
+            h('div', { className: 'yc-cap-top' },
+              h('span', { className: 'yc-cap-ic' }, t.icon || '🧩'),
+              h('span', { className: 'yc-cap-tt' },
+                h('span', { className: 'yc-cap-name' }, t.title),
+                h('span', { className: 'yc-cap-st ' + (t.installed ? 'on' : 'off') },
+                  t.installed ? ('已安装' + (t.installed_version ? ' v' + t.installed_version : '（版本未知）')) : '未安装'),
+                t.running ? h('span', { className: 'yc-cap-st on' }, '运行中') : null,
+                canUpdate ? h('span', { className: 'yc-cap-st warn' }, '可更新 v' + t.latest_version) : null),
+              h('button', {
+                type: 'button', className: 'capset', title: t.title + ' · 设置 / 检查更新',
+                onClick: () => { setCapPane('tool:' + t.id); setToolSettingsMsg(''); setStoreMsg('') },
+              }, '设置 ›')),
+            h('div', { className: 'yc-cap-desc' }, t.hint),
+            h('div', { className: 'yc-tool-meta' },
+              h('span', null, '作者：' + (t.author || '原作者')),
+              h('a', { href: t.license_url || t.repo_url, target: '_blank', rel: 'noreferrer',
+                title: '查看许可证原文' }, '许可证：' + (t.license || '未注明')),
+              h('a', { href: t.repo_url, target: '_blank', rel: 'noreferrer',
+                title: '打开官方仓库' }, 'GitHub 来源 ↗')),
+            busy ? h('div', { className: 'yc-tool-progress' },
+              h('div', { className: 'yc-tool-prog' },
+                h('i', { style: { width: Math.max(0, Math.min(100, Number(aj.percent) || 0)) + '%' } })),
+              h('div', { className: 'yc-tool-jobline' },
+                h('span', null, String(aj.stage || '处理中…') + (aj.message ? ' · ' + aj.message : '')),
+                h('span', null, Math.round(Number(aj.percent) || 0) + '%'))) : null,
+            h('div', { className: 'yc-tool-actions' },
+              t.installed
+                ? h('button', {
+                    type: 'button', className: t.running ? undefined : 'primary',
+                    disabled: launching || busy || checking,
+                    title: t.running ? (t.title + ' 正在运行 · 点这里礼貌关闭（不会强杀）') : ('启动 ' + t.title),
+                    onClick: () => (t.running ? closeTool(t) : launchTool(t)),
+                  }, launchLabel)
+                : null,
+              installLabel
+                ? h('button', {
+                    type: 'button', className: 'primary',
+                    disabled: busy || t.running,
+                    title: t.running ? '先关闭 ' + t.title + '，再更新' : (t.installed ? '从官方源下载并更新到最新版' : '从官方源下载并安装'),
+                    onClick: () => startToolInstall(t),
+                  }, installLabel)
+                : null,
+              h('button', {
+                type: 'button', disabled: checking || busy,
+                title: '到官方 GitHub 发布页查最新版本',
+                onClick: () => checkToolUpdates([t.id], false),
+              }, checking ? '检查中…' : '检查更新')),
+            msg ? h('div', { className: 'yc-tool-msg' }, msg) : null)
+        }
+
+        /* 第三方工具自己的设置页：作者 / 许可证 / 安装位置 / 自动检查更新 / 间隔 */
+        const toolDetail = () => {
+          const t = toolCur
+          const aj = activeInstallJob(t.id)
+          const checking = isCheckingTool(t.id)
+          const infoRow = (k, v) => h('div', { className: 'yc-tool-inforow' },
+            h('span', { className: 'k' }, k), h('span', { className: 'v' }, v))
+          return h('div', { className: 'yc-style-dialog', onMouseDown: (e) => e.stopPropagation() },
+            h('div', { className: 'hd' },
+              h('button', { type: 'button', onClick: () => { setCapPane(''); setToolSettingsMsg('') } }, '‹ 返回'),
+              h('b', null, (t.icon || '🧩') + ' ' + t.title + ' · 设置'),
+              h('span', { className: 'n' }, t.installed ? ('已安装' + (t.installed_version ? ' v' + t.installed_version : '（版本未知）')) : '未安装'),
+              h('span', { style: { flex: 1 } }),
+              h('button', { type: 'button', onClick: close }, '关闭')),
+            h('div', { className: 'bd' },
+              h('div', { style: { fontSize: 10.5, color: '#8b9199', lineHeight: 1.65, margin: '4px 0 10px' } }, t.hint),
+              h('div', { className: 'yc-tool-info' },
+                infoRow('作者', t.author || '原作者'),
+                infoRow('许可证', h('a', { href: t.license_url || t.repo_url, target: '_blank', rel: 'noreferrer' },
+                  (t.license || '未注明') + ' ↗')),
+                infoRow('来源', h('a', { href: t.repo_url, target: '_blank', rel: 'noreferrer' }, t.repo || t.repo_url)),
+                infoRow('安装位置', h('code', null, t.install_dir || '')),
+                infoRow('当前版本', t.installed ? (t.installed_version ? ('v' + t.installed_version) : '已安装（版本未知）') : '未安装'),
+                infoRow('最新版本', t.latest_version
+                  ? ('v' + t.latest_version + (t.update_available ? '（可更新）' : ''))
+                  : '还没检查'),
+                infoRow('上次检查', t.latest_checked_at
+                  ? new Date(Number(t.latest_checked_at) * 1000).toLocaleString()
+                  : '还没检查过')),
+              t.check_error ? h('div', { style: { fontSize: 10, color: '#ff9ca1', lineHeight: 1.6, marginTop: 4 } },
+                '上次检查失败：' + t.check_error) : null,
+              h('div', { className: 'yc-tool-config' },
+                h('div', { className: 'yc-tool-cfgrow' },
+                  h('span', null, '自动检查更新'),
+                  h('span', { style: { flex: 1 } }),
+                  h('button', {
+                    type: 'button', role: 'switch', 'aria-checked': !!t.auto_check,
+                    'aria-label': (t.auto_check ? '关闭' : '开启') + '自动检查更新',
+                    className: 'capswitch tool-autoswitch' + (t.auto_check ? ' on' : ''),
+                    title: t.auto_check ? '点一下关掉自动检查' : '点一下打开自动检查',
+                    onClick: () => saveToolConfig(t.id, { auto_check: !t.auto_check, check_hours: t.check_hours || 24 }),
+                  })),
+                h('div', { className: 'yc-tool-cfgrow' },
+                  h('span', null, '检查间隔'),
+                  h('span', { style: { flex: 1 } }),
+                  h('select', {
+                    value: String(t.check_hours || 24),
+                    title: '自动检查更新的间隔',
+                    onChange: (e) => saveToolConfig(t.id, { auto_check: t.auto_check, check_hours: Number(e.target.value) }),
+                  }, (storeCheckOpts || [6, 12, 24, 72, 168]).map((hrs) =>
+                    h('option', { key: 'th:' + hrs, value: String(hrs) }, toolHoursLabel(hrs))))),
+                h('div', { style: { fontSize: 10, color: '#7d848e', lineHeight: 1.6, marginTop: 4 } },
+                  '开启后：每次打开插件商店时，若距上次检查超过所选间隔，就自动查一次官方发布页；平时不轮询、不常驻。'
+                  + '检查只读 GitHub Releases，不会上传任何东西。')),
+              h('div', { className: 'yc-tool-actions', style: { marginTop: 10 } },
+                h('button', {
+                  type: 'button', className: 'primary', disabled: checking || !!aj,
+                  onClick: () => checkToolUpdates([t.id], false),
+                }, checking ? '检查中…' : '立即检查更新'),
+                t.installed && t.update_available
+                  ? h('button', {
+                      type: 'button', className: 'primary', disabled: t.running || !!aj || checking,
+                      title: t.running ? '先关闭 ' + t.title + '，再更新' : '',
+                      onClick: () => startToolInstall(t),
+                    }, '更新到 v' + t.latest_version)
+                  : null,
+                !t.installed
+                  ? h('button', {
+                      type: 'button', className: 'primary', disabled: !!aj || checking,
+                      onClick: () => startToolInstall(t),
+                    }, '下载并安装')
+                  : null,
+                h('button', { type: 'button', onClick: () => openToolDir(t.id) }, '打开安装文件夹')),
+              h('div', { className: 'yc-tool-msg' }, toolSettingsMsg || toolMsg[t.id] || storeMsg),
+              h('div', { style: { fontSize: 9.5, color: '#5f666f', lineHeight: 1.6, marginTop: 8 } },
+                '本软件由原作者发布并拥有版权；本插件商店只收录名称、来源与许可证，并从官方 GitHub Releases 下载 / 校验，不打包、不修改软件本体。')),
+            h('div', { className: 'ft' },
+              h('span', { style: { fontSize: 10, color: '#5f666f' } }, '第三方软件 · 归原作者所有'),
+              h('span', { style: { flex: 1 } }),
+              h('button', { type: 'button', style: VS.btn, onClick: close }, '完成')))
+        }
+
+        const tabBtn = (id, label) => h('button', {
+          type: 'button', className: 'yc-cap-tab' + (capTab === id ? ' on' : ''),
+          'aria-pressed': capTab === id,
+          onClick: () => {
+            setCapTab(id); setCapPane(''); setStoreMsg('')
+            if (id === 'store') loadStoreTools()
+          },
+        }, label)
+
         const rows = () => h('div', { className: 'yc-style-dialog', onMouseDown: (e) => e.stopPropagation() },
           h('div', { className: 'hd' },
-            h('b', null, '🧩 功能插件'),
-            h('span', { className: 'n' }, '按需打开 · 关掉省资源'),
+            h('b', null, capTab === 'store' ? '🧩 插件商店' : '🧩 功能插件'),
+            h('span', { className: 'n' }, capTab === 'store'
+              ? '收录第三方软件 · 官方源安装 / 更新'
+              : '按需打开 · 关掉省资源'),
             h('span', { style: { flex: 1 } }),
             h('button', { type: 'button', onClick: close }, '关闭')),
+          h('div', { className: 'yc-cap-tabs' },
+            tabBtn('caps', '功能插件'),
+            tabBtn('store', '插件商店')),
           h('div', { className: 'bd' },
-            list.length
-              ? list.map((c) => h('div', {
-                  key: 'cap:' + c.id,
-                  style: { display: 'flex', alignItems: 'center', gap: 8, padding: '9px 0',
-                           borderBottom: '1px solid rgba(255,255,255,.06)' },
-                },
-                  h('span', { style: { fontSize: 17, width: 22, textAlign: 'center', flex: '0 0 auto' } }, c.icon || '🧩'),
-                  h('span', { style: { flex: 1, minWidth: 0 } },
-                    h('b', { style: { fontSize: 12, color: c.enabled ? '#e8e9ec' : '#7d848e' } }, c.title),
-                    h('div', { style: { fontSize: 10.5, color: '#7d848e', lineHeight: 1.65, marginTop: 2 } }, c.hint)),
-                  h('button', {
-                    type: 'button', className: 'capset', title: c.title + ' · 这个插件自己的设置',
-                    onClick: () => { setCapPane(c.id); setVisionMsg('') },
-                    style: { flex: '0 0 auto', font: 'inherit', fontSize: 10.5, padding: '3px 9px', borderRadius: 12,
-                             cursor: 'pointer', background: 'transparent', color: '#9cc8ff',
-                             border: '1px solid rgba(77,159,255,.4)' },
-                  }, '设置 ›'),
-                  h('button', {
-                    type: 'button', className: 'capswitch' + (c.enabled ? ' on' : ''),
-                    title: c.enabled ? '点一下关掉' : '点一下打开',
-                    onClick: () => toggleCap(c.id, !c.enabled),
-                    style: { ...VS.sw,
-                      border: '1px solid ' + (c.enabled ? 'rgba(77,159,255,.6)' : 'rgba(255,255,255,.16)'),
-                      background: c.enabled ? 'rgba(77,159,255,.22)' : 'transparent',
-                      color: c.enabled ? '#9cc8ff' : '#8b9199' },
-                  }, c.enabled ? '已开启' : '已关闭')))
-              : h('div', { style: { fontSize: 11, color: '#7d848e', padding: '10px 0' } },
-                  caps === null ? '读取中…' : '还没有功能插件'),
-            h('div', { style: { fontSize: 10, color: '#5f666f', lineHeight: 1.7, marginTop: 10 } },
-              '关掉的插件：加节点菜单里不列、画布上已有的卡片变成「已关闭」、不能运行。需要时再打开。'
-              + '每个插件的设置都在自己的「设置 ›」里。')),
+            capTab === 'store'
+              ? h('div', null,
+                  !storeTools
+                    ? h('div', { style: { fontSize: 11, color: '#7d848e', padding: '10px 0' } }, '读取插件商店…')
+                    : (storeTools.length
+                        ? h('div', { className: 'yc-cap-cards' }, storeTools.map((t) => renderToolCard(t)))
+                        : h('div', { style: { fontSize: 11, color: '#7d848e', padding: '10px 0' } }, '商店里还没有工具')),
+                  storeMsg ? h('div', { className: 'yc-tool-msg' }, storeMsg) : null,
+                  storeNotice ? h('div', { style: { fontSize: 10, color: '#5f666f', lineHeight: 1.7, marginTop: 10 } },
+                    storeNotice) : null)
+              : h('div', null,
+                  list.length
+                    ? h('div', { className: 'yc-cap-cards' },
+                        list.map((c) => h('div', {
+                          key: 'cap:' + c.id,
+                          className: 'yc-cap-card ' + (c.enabled ? 'on' : 'off'),
+                        },
+                          h('div', { className: 'yc-cap-top' },
+                            h('span', { className: 'yc-cap-ic' }, c.icon || '🧩'),
+                            h('span', { className: 'yc-cap-tt' },
+                              h('span', { className: 'yc-cap-name' }, c.title),
+                              h('span', { className: 'yc-cap-st ' + (c.enabled ? 'on' : 'off') },
+                                c.enabled ? '已开启' : '已关闭')),
+                            h('button', {
+                              type: 'button', className: 'capset', title: c.title + ' · 这个插件自己的设置',
+                              onClick: () => { setCapPane(c.id); setVisionMsg('') },
+                            }, '设置 ›'),
+                            h('button', {
+                              type: 'button',
+                              role: 'switch',
+                              'aria-checked': !!c.enabled,
+                              'aria-label': (c.enabled ? '关闭' : '开启') + '「' + c.title + '」插件',
+                              className: 'capswitch' + (c.enabled ? ' on' : ''),
+                              title: c.enabled ? '点一下关掉' : '点一下打开',
+                              onClick: () => toggleCap(c.id, !c.enabled),
+                            })),
+                          h('div', { className: 'yc-cap-desc' }, c.hint))))
+                    : h('div', { style: { fontSize: 11, color: '#7d848e', padding: '10px 0' } },
+                        caps === null ? '读取中…' : '还没有功能插件'),
+                  h('div', { style: { fontSize: 10, color: '#5f666f', lineHeight: 1.7, marginTop: 10 } },
+                    '关掉的插件：加节点菜单里不列、画布上已有的卡片变成「已关闭」、不能运行。需要时再打开。'
+                    + '每个插件的设置都在自己的「设置 ›」里。'))),
           h('div', { className: 'ft' },
-            h('span', { style: { fontSize: 10, color: '#5f666f' } }, '插件商店（自建 / 社区创作后上架）以后再做'),
+            h('span', { style: { fontSize: 10, color: '#5f666f' } },
+              capTab === 'store'
+                ? '第三方软件归原作者 · 本商店只收录并调用官方发布页'
+                : '社区自建插件上架以后再做'),
             h('span', { style: { flex: 1 } }),
             h('button', { type: 'button', style: VS.btn, onClick: close }, '完成')))
         const box = h('div', {
           className: 'yc-style-modal',
           onMouseDown: (e) => { if (e.target === e.currentTarget) close() },
-        }, cur ? detail() : rows())
+        }, toolCur ? toolDetail() : (cur ? detail() : rows()))
         return (createPortal && typeof document !== 'undefined' && document.body)
           ? createPortal(box, document.body) : box
       }
@@ -4741,6 +5325,10 @@
               const isGroup = nt === 'group'
               /* 结果叠：params.stack 是一组多张（MJ 一次 4 张）—— 叠成一张卡 */
               const isStack = !isGen && !isWb && !isGroup && isStackNode(n)
+              const isVid = !isGen && !isWb && !isGroup && !isStack && isVideoPath(n.path)
+              const isPsdCard = !isGen && !isWb && !isGroup && !isStack
+                && String(n.path || '').split('.').pop().toLowerCase() === 'psd'
+              const editTip = editBusy[n.id] || ''
               // 有"进"端口的类型：生图卡片、工作台
               const hasIn = isGen || isWb
               return h('div', {
@@ -4759,7 +5347,9 @@
                     : isGroup ? '分组：拖动它会连里面的图一起走'
                       : isStack ? '结果叠：这一组 ' + n.params.stack.length
                         + ' 张（点右上角角标展开；双击看首图大图）'
-                        : '阶段：' + st.name,
+                        : isVid ? '视频：点底部「🎬 Concat 剪辑」 · 拖动移动'
+                          : isPsdCard ? 'PSD：双击用 PhotoCraft 编辑 · 拖动移动'
+                            : '阶段：' + st.name,
                 style: {
                   /* 位置用 transform 而不是 left/top：
                      改 left/top 每帧都要重新布局（layout），改 transform 只走合成器，
@@ -4775,9 +5365,15 @@
                 onMouseDown: (e) => startDrag(e, n),
                 onContextMenu: (e) => showMenu(e, n),
                 onDoubleClick: () => {
-                  // 分组双击 = 改名字（它没有图，看大图没意义）
+                  // 分组双击 = 改名字；PSD 双击 = PhotoCraft 编辑；图片/视频双击 = 看大图
                   if (isGroup) { setEditing(n.id); return }
-                  if (!isGen && !isWb) openZoom(n)
+                  if (isGen || isWb) return
+                  if (isPsdCard) {
+                    if (isCapEnabled('psd_edit')) openPsdInEditor(n)
+                    else openZoom(n)
+                    return
+                  }
+                  openZoom(n)
                 },
               },
                 // 生图卡片：整张就是界面，没有图片
@@ -4842,6 +5438,25 @@
                       style: isStack ? { position: 'relative', zIndex: 2 } : undefined,
                     }) : null)
                   : renderMediaCard(n),
+                /* 视频卡片底部按钮：Concat 剪辑（和 PSD 卡片的 PhotoCraft 编辑按钮一致；
+                   没装 Concat 时点它会弹「需要安装」→ 去插件商店安装） */
+                isVid ? h('div', {
+                  className: 'yc-video-actions',
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onDoubleClick: (e) => e.stopPropagation(),
+                },
+                  editTip ? h('div', {
+                    className: 'tip' + (/失败|打不开|丢失/.test(editTip) ? ' err' : ''),
+                    title: editTip,
+                  }, editTip) : null,
+                  h('button', {
+                    type: 'button', disabled: !!videoBusy[n.id],
+                    className: videoBusy[n.id] ? 'is-launching' : undefined,
+                    title: videoBusy[n.id]
+                      ? '正在启动 Concat，请稍候…'
+                      : '用 Concat 为这个视频新建/打开剪辑工程并导入（用的时候才启动，不常驻）',
+                    onClick: (e) => { e.stopPropagation(); if (!videoBusy[n.id]) editVideoInConcat(n) },
+                  }, videoBusy[n.id] ? '⏳ 正在启动…' : '🎬 Concat 剪辑')) : null,
                 /* PSD 文件卡片：PhotoCraft 编辑（能力插件 psd_edit） / 用这张 PSD 重做待机（不调模型） */
                 (() => {
                   if (isGen || isWb || isGroup || isStack) return null
@@ -4849,15 +5464,19 @@
                   if (ext !== 'psd') return null
                   const b = psdBusy[n.id] || ''
                   const busy = b.indexOf('重建中') === 0
+                  const launching = b.indexOf('正在启动 PhotoCraft') === 0
                   return h('div', {
                     className: 'yc-psd-actions',
                     onMouseDown: (e) => e.stopPropagation(),
                     onDoubleClick: (e) => e.stopPropagation(),
                   },
                     psdEditOn ? h('button', {
-                      type: 'button', title: '用开源 PSD 编辑器 PhotoCraft 打开这张 PSD（只在点的时候启动，不常驻）',
-                      onClick: (e) => { e.stopPropagation(); openPsdInEditor(n) },
-                    }, '🎨 PhotoCraft 编辑') : null,
+                      type: 'button', disabled: launching,
+                      className: launching ? 'is-launching' : undefined,
+                      title: launching ? '正在启动 PhotoCraft，请稍候…'
+                        : '用开源 PSD 编辑器 PhotoCraft 打开这张 PSD（只在点的时候启动，不常驻）',
+                      onClick: (e) => { e.stopPropagation(); if (!launching) openPsdInEditor(n) },
+                    }, launching ? '⏳ 正在启动…' : '🎨 PhotoCraft 编辑') : null,
                     h('button', {
                       type: 'button', disabled: busy,
                       title: '用这张 PSD 的图层重新生成 Godot 骨骼待机 + 预览（不调模型、不花钱）',
@@ -5040,8 +5659,13 @@
 
           /* 能力插件：画布上的功能插件卡片（拆图 / 角色待机 / 以后更多）的开关面板 */
           h('button', {
-            className: 'yc-btn', title: '功能插件：打开 / 关闭画布上的能力卡片；每个插件的设置在各自的子页里',
-            onClick: () => { setCapPane(''); setCapOpen((v) => !v) },
+            className: 'yc-btn', title: '插件面板：功能插件开关 / 插件商店（第三方软件安装、更新、启动）',
+            onClick: () => {
+              const opening = !capOpen
+              setCapPane('')
+              setCapOpen((v) => !v)
+              if (opening && capTab === 'store') loadStoreTools()
+            },
           }, '🧩 插件'),
 
           /* 批量导入本地图片。
@@ -5239,6 +5863,8 @@
         renderPromptEditor(),
         /* 功能插件面板（modal）：能力插件开关 */
         renderCapPanel(),
+        /* 没装 PhotoCraft / Concat 时的安装提示 */
+        renderToolPrompt(),
         /* 风格卡片悬停预览（fixed 浮层，不接鼠标事件） */
         renderStyleHover(),
         /* 风格编辑框 + 素材库选图（modal） */

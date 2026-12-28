@@ -16,6 +16,7 @@ import math
 import os
 import shutil
 import sys
+import threading
 import time
 import traceback
 import uuid
@@ -2193,24 +2194,14 @@ def op_skillOpenDir(root: str) -> dict:
 
 def _find_photocraft(root: str) -> str:
     """找本机 PhotoCraft（开源 PSD 编辑器）的可执行文件。环境变量优先，其次数据根 tools/photocraft。"""
-    import glob
-    cands = []
-    env = os.environ.get("YOUHUI_PHOTOCRAFT", "").strip()
-    if env:
-        cands.append(env)
-    for pat in ("tools/photocraft/*.exe", "tools/photocraft/**/*.exe"):
-        cands += sorted(glob.glob(os.path.join(str(root), *pat.split("/")), recursive=("**" in pat)))
-    here = os.path.dirname(os.path.abspath(__file__))
-    repo = os.path.dirname(os.path.dirname(os.path.dirname(here)))
-    for pat in ("*.exe", "**/*.exe"):
-        cands += sorted(glob.glob(os.path.join(repo, ".tools", "photocraft", pat), recursive=("**" in pat)))
-    for c in cands:
-        b = os.path.basename(c).lower()
-        if not os.path.isfile(c):
-            continue
-        if b == "photocraft.exe" or (b.startswith("photocraft") and "cli" not in b and "symbol" not in b):
-            return c
-    return ""
+    _bootstrap(root)
+    import toolstore
+    return toolstore.find_exe(root, "photocraft")[0]
+
+
+PSD_OPEN_DEDUPE_SECONDS = 8.0
+_PSD_OPEN_RECENT: dict[str, tuple[float, int]] = {}
+_PSD_OPEN_LOCK = threading.Lock()
 
 
 def op_psdOpen(root: str, path: str = "") -> dict:
@@ -2227,24 +2218,114 @@ def op_psdOpen(root: str, path: str = "") -> dict:
         return {"ok": False, "error": f"找不到这个 PSD 文件：{rel}"}
     exe = _find_photocraft(root)
     if not exe:
-        return {"ok": False, "error": "本机还没装 PhotoCraft（开源 PSD 编辑器）",
-                "hint": "到 GitHub storytold/photocraft 的 Releases 下载 windows-x64-portable.zip，"
-                        "解压到 <数据根>/tools/photocraft/ 后重试；或设环境变量 YOUHUI_PHOTOCRAFT=exe 的完整路径"}
+        return {"ok": False, "not_installed": True, "tool": "photocraft",
+                "error": "本机还没装 PhotoCraft（开源 PSD 编辑器）",
+                "hint": "打开 🧩 插件 → 插件商店，一键安装 PhotoCraft 后再试"}
+    key = os.path.normcase(os.path.abspath(full))
+    now = time.monotonic()
+    with _PSD_OPEN_LOCK:
+        prev = _PSD_OPEN_RECENT.get(key)
+        if prev and (now - prev[0]) < PSD_OPEN_DEDUPE_SECONDS:
+            # PhotoCraft 刚被这个 PSD 启动过：可能窗口还在加载，别再起第二个
+            return {"ok": True, "pid": prev[1], "exe": exe, "file": full,
+                    "already": True, "launching": True}
+        # 清掉过期记录，避免长会话里越攒越多
+        for k, v in list(_PSD_OPEN_RECENT.items()):
+            if now - v[0] >= PSD_OPEN_DEDUPE_SECONDS:
+                _PSD_OPEN_RECENT.pop(k, None)
+        try:
+            import subprocess
+            if os.name == "nt":
+                flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+                proc = subprocess.Popen([exe, full], cwd=os.path.dirname(exe) or None,
+                                        creationflags=flags, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                proc = subprocess.Popen([exe, full], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        start_new_session=True)
+            _PSD_OPEN_RECENT[key] = (now, proc.pid)
+            return {"ok": True, "pid": proc.pid, "exe": exe, "file": full,
+                    "already": False, "launching": True}
+        except Exception as e:                                      # noqa: BLE001
+            return {"ok": False, "error": f"启动 PhotoCraft 失败：{type(e).__name__}: {e}"}
+
+
+# ---- 第三方工具商店（PhotoCraft / Concat）----
+def _toolstore(root: str):
+    _bootstrap(root)
+    import toolstore
+    return toolstore
+
+
+def op_toolList(root: str) -> dict:
+    """商店列表：每个工具的安装状态 / 最新版本 / 运行状态 / 自动检查配置。"""
+    return _toolstore(root).list_tools(root)
+
+
+def op_toolCheck(root: str, ids=None) -> dict:
+    """开始检查更新（后台线程；返回 job，前端轮询 toolJob）。"""
+    return _toolstore(root).start_check(root, ids)
+
+
+def op_toolInstall(root: str, id: str = "", force: bool = False) -> dict:
+    """下载安装 / 更新到官方最新版（后台线程；不阻塞 worker）。"""
+    return _toolstore(root).start_install(root, id, force)
+
+
+def op_toolUpdate(root: str, id: str = "") -> dict:
+    """「更新」= 安装官方最新版；已是最新时不会重复下载。"""
+    return _toolstore(root).start_install(root, id, False)
+
+
+def op_toolJob(root: str, id: str = "") -> dict:
+    """查后台任务进度（下载 / 解压 / 检查更新）。"""
+    return _toolstore(root).get_job(root, id)
+
+
+def op_toolConfigSave(root: str, id: str = "", auto_check=None, check_hours=None) -> dict:
+    """保存某个工具「查更新」的配置（自动检查开关 / 间隔小时）。"""
+    return _toolstore(root).save_config(root, id, auto_check, check_hours)
+
+
+def op_toolLaunch(root: str, id: str = "") -> dict:
+    """启动已安装的第三方工具（注：不支持直接打开视频文件；Concat 只认 --project）。"""
+    return _toolstore(root).launch(root, id)
+
+
+def op_toolClose(root: str, id: str = "") -> dict:
+    """礼貌关闭软件：先发关闭请求；有未保存弹窗时不强杀，报错让用户处理。"""
+    return _toolstore(root).close(root, id)
+
+
+def op_videoEdit(root: str, path: str = "", node_id: str = "") -> dict:
+    """双击视频卡片：后台为这个视频准备 Concat 工程（已有则复用），然后启动窗口。"""
+    return _toolstore(root).start_video_edit(root, path, node_id)
+
+
+def op_toolOpenDir(root: str, id: str = "") -> dict:
+    """在系统文件管理器里打开某个工具的安装目录。"""
+    tstore = _toolstore(root)
+    tool = tstore.TOOLS.get(str(id or ""))
+    if not tool:
+        return {"ok": False, "error": f"商店里没有这个工具：{id}", "available": tstore.ORDER}
+    d = os.path.join(str(root), "tools", tool["subdir"])
     try:
-        import subprocess
-        if os.name == "nt":
-            flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
-                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-            proc = subprocess.Popen([exe, full], cwd=os.path.dirname(exe) or None,
-                                    creationflags=flags, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            proc = subprocess.Popen([exe, full], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    start_new_session=True)
-        return {"ok": True, "pid": proc.pid, "exe": exe, "file": full}
+        os.makedirs(d, exist_ok=True)
     except Exception as e:                                      # noqa: BLE001
-        return {"ok": False, "error": f"启动 PhotoCraft 失败：{type(e).__name__}: {e}"}
+        return {"ok": False, "error": f"建不了工具目录：{type(e).__name__}: {e}"}
+    try:
+        if os.name == "nt":
+            os.startfile(d)                                     # noqa: S606
+        else:
+            import subprocess
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", d],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        return {"ok": True, "dir": d}
+    except Exception as e:                                      # noqa: BLE001
+        return {"ok": False, "dir": d, "error": f"打不开目录：{type(e).__name__}: {e}"}
 
 
 def op_idleFromPsdPrep(root: str, pid: str, node_id: str) -> dict:
@@ -2659,6 +2740,16 @@ OPS = {
     "skillList": op_skillList,
     "skillOpenDir": op_skillOpenDir,
     "psdOpen": op_psdOpen,
+    "toolList": op_toolList,
+    "toolCheck": op_toolCheck,
+    "toolInstall": op_toolInstall,
+    "toolUpdate": op_toolUpdate,
+    "toolJob": op_toolJob,
+    "toolConfigSave": op_toolConfigSave,
+    "toolLaunch": op_toolLaunch,
+    "toolClose": op_toolClose,
+    "toolOpenDir": op_toolOpenDir,
+    "videoEdit": op_videoEdit,
 }
 
 
